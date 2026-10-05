@@ -110,13 +110,15 @@ with st.form("birth_event_form", clear_on_submit=True):
                 key=f"tag_{i}",
             ).strip()
         with row_col2:
-            cat_options = ["Small - Female", "Small - Male"]
+            cat_options = ["(Small) (Female)", "(Small) (Male)"]
             cat_labels = {
-                "Small - Female": (
-                    "Small - Female (صغير - أنثى)" if is_arabic else "Small - Female"
+                "(Small) (Female)": (
+                    "(Small) (Female) (صغير - أنثى)"
+                    if is_arabic
+                    else "(Small) (Female)"
                 ),
-                "Small - Male": (
-                    "Small - Male (صغير - ذكر)" if is_arabic else "Small - Male"
+                "(Small) (Male)": (
+                    "(Small) (Male) (صغير - ذكر)" if is_arabic else "(Small) (Male)"
                 ),
             }
             cat = st.selectbox(
@@ -170,7 +172,7 @@ st.subheader(
 if not st.session_state.df_births_cached.empty:
     display_births_df = st.session_state.df_births_cached.copy()
     if is_arabic:
-        cat_map = {"Small - Female": "صغير - أنثى", "Small - Male": "صغير - ذكر"}
+        cat_map = {"(Small) (Female)": "صغير - أنثى", "(Small) (Male)": "صغير - ذكر"}
         if "category" in display_births_df.columns:
             display_births_df["category"] = (
                 display_births_df["category"]

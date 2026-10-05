@@ -528,7 +528,7 @@ def draw_header_navigation():
 
 def get_excluded_statuses():
     """Returns the list of statuses that should be excluded from active herd counts."""
-    return ["Died", "Slaughtered", "Sold", "Zakate", "Donate"]
+    return ["Died", "Slaughtered", "Sold", "Zakate", "Donate", "LostTag#"]
 
 
 def is_active(status):
