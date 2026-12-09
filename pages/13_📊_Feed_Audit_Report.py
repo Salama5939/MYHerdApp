@@ -296,7 +296,7 @@ if st.button(t("run_audit") or "Run Comprehensive Feed Audit", type="primary"):
             for ing in all_ingredients
         ]
     )
-    st.dataframe(df_report, use_container_width=True)
+    st.dataframe(df_report, width="stretch")
 
     st.markdown("### 📈 4. Visual Comparison")
     fig = px.bar(
@@ -306,7 +306,7 @@ if st.button(t("run_audit") or "Run Comprehensive Feed Audit", type="primary"):
         barmode="stack",
         color_discrete_sequence=px.colors.qualitative.Set2,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     st.markdown("### ⚖️ 5. Financial & Ledger Discrepancy Audit")
     col_a, col_b, col_c, col_d = st.columns(4)

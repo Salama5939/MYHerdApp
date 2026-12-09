@@ -2,7 +2,7 @@ import streamlit as st
 import database as db
 from translations import init_language_state, t, apply_rtl_styling
 
-st.set_page_config(page_title="Jalila's Farm", layout="centered")
+st.set_page_config(page_title="Jalila's Farm", layout="wide")
 
 # ==============================================================================
 # 🔐 MULTI-USER ACCESS GATEWAY (Cloud Supabase Integration)
@@ -95,7 +95,7 @@ pages = [
     st.Page("pages/4_⚖️_Growth_Performance_Logs.py", title=t("nav_4"), icon="⚖️"),
     st.Page("pages/5_🌾_Feed_Inventory_Controller.py", title=t("nav_5"), icon="🌾"),
     st.Page("pages/6_🛠️_Data_Entry_Corrections.py", title=t("nav_6"), icon="🛠️"),
-    st.Page("pages/7_📈_Performance_Report.py.py", title=t("nav_7"), icon="📈"),
+    st.Page("pages/7_📈_Performance_Report.py", title=t("nav_7"), icon="📈"),
     st.Page(
         "pages/8_🏆_Summarized_Achievement_Performance_Report.py",
         title=t("nav_8"),

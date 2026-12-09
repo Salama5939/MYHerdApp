@@ -46,7 +46,7 @@ try:
         st.success(
             f"✅ Successfully fetched {len(df_bio)} rows from biological asset valuation!"
         )
-        st.dataframe(df_bio, use_container_width=True)
+        st.dataframe(df_bio, width="stretch")
 
         total_val = df_bio["total_asset_value"].sum()
         total_head = df_bio["total_headcount"].sum()
@@ -72,7 +72,7 @@ try:
         st.success(
             f"✅ Successfully fetched sample unit economics data ({len(df_tag)} rows shown)."
         )
-        st.dataframe(df_tag, use_container_width=True)
+        st.dataframe(df_tag, width="stretch")
     else:
         st.warning("⚠️ Unit economics view returned 0 rows.")
 except Exception as e:
@@ -91,7 +91,7 @@ try:
         st.success(
             f"✅ Successfully fetched feed inventory audit data ({len(df_feed)} rows)."
         )
-        st.dataframe(df_feed, use_container_width=True)
+        st.dataframe(df_feed, width="stretch")
     else:
         st.warning("⚠️ Feed audit view returned 0 rows.")
 except Exception as e:

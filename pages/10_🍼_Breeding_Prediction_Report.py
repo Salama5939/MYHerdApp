@@ -107,7 +107,7 @@ if not df.empty and "registration_date" in df.columns:
                     "تاريخ الولادة المتوقع": "{:%Y-%m-%d}",
                 }
             ).background_gradient(subset=[subset_col], cmap="RdYlGn_r"),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 

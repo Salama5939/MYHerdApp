@@ -1,7 +1,8 @@
 import os
 import pandas as pd
 from datetime import datetime
-from sqlalchemy import create_engine
+import supabase  # pyright: ignore[reportMissingImports]
+from sqlalchemy import create_engine  # pyright: ignore[reportMissingImports]
 
 # ReportLab imports for PDF generation
 from reportlab.lib.pagesizes import letter
@@ -176,19 +177,24 @@ def process_general_herd_consumption(herd, feeding_standards):
         active_herd["category"] = "General Herd"
 
     daily_rations = {
-        "Fattening": 3.00,
-        "Ewes": 2.75,
-        "Pregnant": 2.75,
-        "Permanent Sire": 3.00,
-        "Permanent Sires": 3.00,
-        "Small - Female": 1.00,
-        "Small - Male": 1.50,
+        # "Fattening": 3.00,
+        "Fattening": 1.8,
+        # "Ewes": 2.75,
+        "Ewes": 1.2,
+        # "Pregnant": 2.75,
+        "Pregnant": 1.2,
+        # "Permanent Sire": 3.00,
+        "Permanent Sire": 1.8,
+        # "Small - Female": 1.00,
+        # "Small - Male": 1.50,
+        # "(Small) (Female)": 1.00,
         "(Small) (Female)": 1.00,
-        "(Small) (Male)": 1.50,
-        "Small-Female": 1.00,
-        "Small-Male": 1.50,
-        "Ewe": 2.75,
-        "Ram": 3.00,
+        # "(Small) (Male)": 1.50,
+        "(Small) (Male)": 1.00,
+        # "Small-Female": 1.00,
+        # "Small-Male": 1.50,
+        # "Ewe": 2.75,
+        "Ram": 2.00,
     }
 
     fattening_ratios = {

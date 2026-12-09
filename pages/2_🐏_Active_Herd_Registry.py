@@ -1,37 +1,147 @@
-import sys
 import os
-import streamlit as st
-import pandas as pd
+import sys
 from datetime import date
 
-# 🖥️ Force Wide Layout to use full screen space
-st.set_page_config(page_title="Active Herd Registry", layout="wide")
+import pandas as pd
+import streamlit as st
 
-# 📂 Tell Python to look one folder up to find your main cloud database.py file!
-parent_dir = os.path.dirname(os.path.dirname(__file__))
+# ===================================================
+# 🖥️ PAGE CONFIGURATION & LAYOUT
+# ===================================================
+st.set_page_config(
+    page_title="Active Herd Registry",
+    page_icon="🐏",
+    layout="wide",
+)
+
+# ===================================================
+# 📂 Path Management
+# ===================================================
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(current_dir)
 if parent_dir not in sys.path:
     sys.path.append(parent_dir)
 
-# ☁️ Safely import your live Supabase database module & translation engine
 import database as db
-from translations import init_language_state, t, apply_rtl_styling
+from translations import TRANSLATIONS, apply_rtl_styling, init_language_state, t
 
+# ===================================================
 # 🔒 SECURITY ACCESS LOCK & LANGUAGE STATE INITIALIZATION
-if "authenticated" not in st.session_state or not st.session_state["authenticated"]:
+# ===================================================
+if not st.session_state.get("authenticated", False):
     st.warning("🔒 Access Denied. Please log in on the main Home Page first.")
     st.stop()
 
 init_language_state()
 apply_rtl_styling()
 
-st.title(t("nav_2"))  # Dynamic Active Herd Registry title
+is_arabic = st.session_state.get("language", "English") == "العربية (Arabic)"
+ar_dict = TRANSLATIONS.get("العربية (Arabic)", {})
 
-# 🟢 Add Home Button
-db.draw_home_button()
+
+def normalize_category(val) -> str:
+    text = str(val).strip() if pd.notna(val) else ""
+    if text == "Ewe":
+        return "Ewes"
+    if text in (
+        "(Small) - (Female))",
+        "(Small) - (Female)",
+        "Small - Female",
+        "Small-Female",
+    ):
+        return "(Small) (Female)"
+    if text in ("(Small) - (Male)", "Small - Male", "Small-Male"):
+        return "(Small) (Male)"
+    return text
+
+
+def format_category_display(cat_code: str) -> str:
+    if not is_arabic:
+        return cat_code
+    ar_cat_map = {
+        "Fattening": "تسمين",
+        "Ewes": "نعاج",
+        "Pregnant": "حامل",
+        "(Small) (Female)": "صغير - أنثى",
+        "(Small) (Male)": "صغير - ذكر",
+        "Permanent Sire": "كبش رئيسي",
+    }
+    ar_label = ar_cat_map.get(cat_code, ar_dict.get(cat_code, cat_code))
+    return f"{cat_code} ({ar_label})" if ar_label != cat_code else cat_code
+
+
+def format_status_display(status_code: str) -> str:
+    if not is_arabic:
+        return status_code
+    ar_status_map = {
+        "Active/Healthy": "نشط / سليم",
+        "Sold": "مباع",
+        "Slaughtered": "مذبوح",
+        "Died": "نافق",
+        "Zakate": "زكاة",
+        "LostTag#": "رقم الأذن مفقود",
+        "Donate": "تبرع",
+        "Sick": "مريض",
+        "Vet": "تحت العلاج",
+    }
+    ar_label = ar_status_map.get(status_code, ar_dict.get(status_code, status_code))
+    return f"{status_code} ({ar_label})" if ar_label != status_code else status_code
+
+
+def localize_cell_category(cat_code: str) -> str:
+    if not is_arabic:
+        return cat_code
+    ar_cat_map = {
+        "Fattening": "تسمين",
+        "Ewes": "نعاج",
+        "Pregnant": "حامل",
+        "(Small) (Female)": "صغير - أنثى",
+        "(Small) (Male)": "صغير - ذكر",
+        "Permanent Sire": "كبش رئيسي",
+    }
+    return ar_cat_map.get(cat_code, ar_dict.get(cat_code, cat_code))
+
+
+def localize_cell_status(status_code: str) -> str:
+    if not is_arabic:
+        return status_code
+    ar_status_map = {
+        "Active/Healthy": "نشط / سليم",
+        "Sold": "مباع",
+        "Slaughtered": "مذبوح",
+        "Died": "نافق",
+        "Zakate": "زكاة",
+        "LostTag#": "رقم الأذن مفقود",
+        "Donate": "تبرع",
+        "Sick": "مريض",
+        "Vet": "تحت العلاج",
+    }
+    return ar_status_map.get(status_code, ar_dict.get(status_code, status_code))
+
+
+# ===================================================
+# 🧭 HEADER & REFRESH CONTROLS
+# ===================================================
+st.title(t("nav_2"))
+
+col_h1, col_h2, col_h3 = st.columns([2, 4, 2])
+with col_h1:
+    db.draw_home_button()
+with col_h3:
+    refresh_text = "🔄 Refresh Registry" if not is_arabic else "🔄 تحديث السجل"
+    if st.button(refresh_text, width="stretch"):
+        st.session_state.pop("df_herd_cached", None)
+        try:
+            db.get_table_data.clear()
+        except Exception:
+            pass
+        st.rerun()
 
 st.markdown("---")
 
-# 🌾 Fetch Live Data directly from your Supabase PostgreSQL cloud tables
+# ===================================================
+# 🌾 LIVE DATA EXTRACTION
+# ===================================================
 if "df_herd_cached" in st.session_state and st.session_state.df_herd_cached is not None:
     df_herd = st.session_state.df_herd_cached
 else:
@@ -39,7 +149,11 @@ else:
         df_herd = db.get_table_data("herd")
         st.session_state.df_herd_cached = df_herd
     except Exception as e:
-        st.error(f"Supabase Connection Error: {e}")
+        st.error(
+            f"Supabase Connection Error: {e}"
+            if not is_arabic
+            else f"خطأ في الاتصال بقاعدة البيانات: {e}"
+        )
         df_herd = pd.DataFrame(
             columns=[
                 "tag_no",
@@ -52,13 +166,13 @@ else:
             ]
         )
 
-# Check if Arabic is active for value mapping
-is_arabic = st.session_state.get("language", "English") == "العربية (Arabic)"
-from translations import TRANSLATIONS
+if df_herd is not None and not df_herd.empty and "category" in df_herd.columns:
+    df_herd = df_herd.copy()
+    df_herd["category"] = df_herd["category"].apply(normalize_category)
 
-ar_dict = TRANSLATIONS.get("العربية (Arabic)", {})
-
-# 🗂️ Interactive Tabs for Data Entry and Off-Take
+# ===================================================
+# 🗂️ INTERACTIVE TABS: ADD ANIMAL & STATUS OFF-TAKE
+# ===================================================
 tab1_label = "Add Single New Entry" if not is_arabic else "إضافة سجل حيوان جديد"
 tab2_label = (
     "Execute Status Off-Take Action"
@@ -66,6 +180,25 @@ tab2_label = (
     else "تنفيذ إجراء استبعاد أو تغيير الحالة"
 )
 tab1, tab2 = st.tabs([tab1_label, tab2_label])
+
+category_options = [
+    "Fattening",
+    "Ewes",
+    "Pregnant",
+    "(Small) (Female)",
+    "(Small) (Male)",
+    "Permanent Sire",
+]
+
+status_options = [
+    "Active/Healthy",
+    "Sold",
+    "Slaughtered",
+    "Died",
+    "Zakate",
+    "LostTag#",
+    "Donate",
+]
 
 with tab1:
     with st.form("add_animal_form", clear_on_submit=True):
@@ -83,27 +216,6 @@ with tab1:
                 else "كود رقم الأذن الإلكتروني (RFID):"
             ).strip()
 
-            # Category options & user-friendly labels mapping
-            category_options = [
-                "Fattening",
-                "Ewes",
-                "Pregnant",
-                "(Small) - (Female))",
-                "(Small) - (Male)",
-            ]
-            category_labels = {
-                "Fattening": "Fattening (تسمين)" if is_arabic else "Fattening",
-                "Ewes": "Ewes (نعاج)" if is_arabic else "Ewes",
-                "Pregnant": "Pregnant (حامل)" if is_arabic else "Pregnant",
-                "(Small) - (Female))": (
-                    "(Small) - (Female) (صغير - أنثى)"
-                    if is_arabic
-                    else "(Small) - (Female)"
-                ),
-                "(Small) - (Male)": (
-                    "(Small) - (Male) (صغير - ذكر)" if is_arabic else "(Small) - (Male)"
-                ),
-            }
             category = st.selectbox(
                 (
                     "Herd Category Classification:"
@@ -111,29 +223,9 @@ with tab1:
                     else "تصنيف فئة القطيع:"
                 ),
                 options=category_options,
-                format_func=lambda x: str(category_labels.get(x, x)),
+                format_func=format_category_display,
             )
 
-            status_options = [
-                "Active/Healthy",
-                "Sold",
-                "Slaughtered",
-                "Died",
-                "Zakate",
-                "LostTag#",
-                "Donate",
-            ]
-            status_labels = {
-                "Active/Healthy": (
-                    "Active/Healthy (نشط / سليم)" if is_arabic else "Active/Healthy"
-                ),
-                "Sold": "Sold (مباع)" if is_arabic else "Sold",
-                "Slaughtered": "Slaughtered (مذبوح)" if is_arabic else "Slaughtered",
-                "Died": "Died (نافق)" if is_arabic else "Died",
-                "Zakate": "Zakate (زكاة)" if is_arabic else "Zakate",
-                "LostTag#": "LostTag# (رقم الأذن مفقود)" if is_arabic else "LostTag#",
-                "Donate": "Donate (تبرع)" if is_arabic else "Donate",
-            }
             status = st.selectbox(
                 (
                     "Current Operational Status Level:"
@@ -141,7 +233,7 @@ with tab1:
                     else "مستوى الحالة التشغيلية الحالية:"
                 ),
                 options=status_options,
-                format_func=lambda x: str(status_labels.get(x, x)),
+                format_func=format_status_display,
             )
 
         with col2:
@@ -184,13 +276,20 @@ with tab1:
         )
 
         if submit_btn:
+            existing_tags = (
+                set(df_herd["tag_no"].astype(str).str.strip().tolist())
+                if df_herd is not None
+                and not df_herd.empty
+                and "tag_no" in df_herd.columns
+                else set()
+            )
             if not tag_no:
                 st.error(
                     "Validation Error: RFID Ear Tag Code cannot be empty."
                     if not is_arabic
                     else "خطأ في التحقق: لا يمكن ترك كود الأذن فارغاً."
                 )
-            elif not df_herd.empty and tag_no in df_herd["tag_no"].values:
+            elif tag_no in existing_tags:
                 st.error(
                     f"Duplicate Row Exception: Tag '{tag_no}' already exists in data records."
                     if not is_arabic
@@ -212,8 +311,11 @@ with tab1:
                         if not is_arabic
                         else f"تم تسجيل الحيوان برقم {tag_no} بنجاح."
                     )
-                    # Clear cache to force a fresh pull from Supabase on reload
                     st.session_state.pop("df_herd_cached", None)
+                    try:
+                        db.get_table_data.clear()
+                    except Exception:
+                        pass
                     st.rerun()
                 except Exception as e:
                     st.error(
@@ -228,15 +330,18 @@ with tab2:
         if not is_arabic
         else "معالجة الاستبعاد أو تغيير الحالة التشغيلية"
     )
-    if df_herd.empty:
+    if df_herd is None or df_herd.empty:
         st.warning(
             "No records found in database to modify."
             if not is_arabic
             else "لم يتم العثور على سجلات في قاعدة البيانات للتعديل."
         )
     else:
-        # Filter for active animals to populate the dropdown
-        active_list = df_herd[df_herd["status"] == "Active/Healthy"]["tag_no"].tolist()
+        active_list = (
+            df_herd[df_herd["status"] == "Active/Healthy"]["tag_no"]
+            .astype(str)
+            .tolist()
+        )
 
         if not active_list:
             st.info(
@@ -252,7 +357,7 @@ with tab2:
                         if not is_arabic
                         else "اختر كود الأذن المستهدف:"
                     ),
-                    active_list,
+                    options=active_list,
                 )
 
                 exit_actions = [
@@ -263,26 +368,14 @@ with tab2:
                     "LostTag#",
                     "Donate",
                 ]
-                exit_labels = {
-                    "Sold": "Sold (مباع)" if is_arabic else "Sold",
-                    "Slaughtered": (
-                        "Slaughtered (مذبوح)" if is_arabic else "Slaughtered"
-                    ),
-                    "Died": "Died (نافق)" if is_arabic else "Died",
-                    "Zakate": "Zakate (زكاة)" if is_arabic else "Zakate",
-                    "LostTag#": (
-                        "LostTag# (رقم الأذن مفقود)" if is_arabic else "LostTag#"
-                    ),
-                    "Donate": "Donate (تبرع)" if is_arabic else "Donate",
-                }
                 target_action = st.selectbox(
                     (
                         "Select Exit Action Description:"
                         if not is_arabic
                         else "اختر وصف إجراء الخروج/الاستبعاد:"
                     ),
-                    exit_actions,
-                    format_func=lambda x: exit_labels.get(x, str(x)),
+                    options=exit_actions,
+                    format_func=format_status_display,
                 )
                 sale_price = st.number_input(
                     (
@@ -310,20 +403,28 @@ with tab2:
                 )
 
                 if submit_action:
+                    effective_price = (
+                        float(sale_price)
+                        if target_action == "Sold" and float(sale_price) > 0
+                        else None
+                    )
                     try:
                         db.sell_or_slaughter_animal(
                             target_tag,
                             target_action,
-                            sale_price,
+                            effective_price,
                             transaction_date.isoformat(),
                         )
                         st.success(
                             f"Animal {target_tag} has been updated to '{target_action}' status successfully."
                             if not is_arabic
-                            else f"تم تحديث الحيوان {target_tag} إلى حالة '{exit_labels.get(target_action, target_action)}' بنجاح."
+                            else f"تم تحديث الحيوان {target_tag} إلى حالة '{format_status_display(target_action)}' بنجاح."
                         )
-                        # Clear cache to force a fresh pull from Supabase on reload
                         st.session_state.pop("df_herd_cached", None)
+                        try:
+                            db.get_table_data.clear()
+                        except Exception:
+                            pass
                         st.rerun()
                     except Exception as e:
                         st.error(
@@ -332,40 +433,103 @@ with tab2:
                             else f"خطأ في قاعدة البيانات: تعذر تحديث الحيوان. التفاصيل: {e}"
                         )
 
-# 📋 Render the Main Registry Data Table View directly from the cloud with translated columns/values if Arabic
+# ===================================================
+# 📋 REGISTRY TABLE WITH DROPDOWN FILTERS & CSV EXPORT
+# ===================================================
+st.markdown("---")
 st.subheader(
     "Active Operations Tracking Matrix Grid"
     if not is_arabic
     else "مصفوفة تتبع العمليات النشطة"
 )
-if not df_herd.empty:
-    display_df = df_herd.copy()
-    if is_arabic:
-        # Map categories and statuses for display elegance in Arabic view
-        cat_map = {
-            "Fattening": "تسمين",
-            "Ewes": "نعاج",
-            "Pregnant": "حامل",
-            "(Small) - (Female)": "صغير - أنثى",
-            "(Small) - (Male)": "صغير - ذكر",
-        }
-        stat_map = {
-            "Active/Healthy": "نشط / سليم",
-            "Sold": "مباع",
-            "Slaughtered": "مذبوح",
-            "Died": "نافق",
-            "Zakate": "زكاة",
-            "LostTag#": "رقم الأذن مفقود",
-            "Donate": "تبرع",
-        }
-        display_df["category"] = (
-            display_df["category"].map(cat_map).fillna(display_df["category"])
-        )
-        display_df["status"] = (
-            display_df["status"].map(stat_map).fillna(display_df["status"])
+
+if df_herd is not None and not df_herd.empty:
+    f_col1, f_col2 = st.columns(2)
+
+    status_filter_opts = ["All Statuses"] + sorted(
+        df_herd["status"].dropna().astype(str).unique().tolist()
+    )
+    cat_filter_opts = ["All Categories"] + sorted(
+        df_herd["category"].dropna().astype(str).unique().tolist()
+    )
+
+    with f_col1:
+        selected_status_filter = st.selectbox(
+            "Filter by Status:" if not is_arabic else "تصفية حسب الحالة:",
+            options=status_filter_opts,
+            format_func=lambda x: (
+                ("كل الحالات" if x == "All Statuses" else format_status_display(x))
+                if is_arabic
+                else x
+            ),
         )
 
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    with f_col2:
+        selected_cat_filter = st.selectbox(
+            "Filter by Category:" if not is_arabic else "تصفية حسب الفئة:",
+            options=cat_filter_opts,
+            format_func=lambda x: (
+                ("كل الفئات" if x == "All Categories" else format_category_display(x))
+                if is_arabic
+                else x
+            ),
+        )
+
+    filtered_df = df_herd.copy()
+    if selected_status_filter != "All Statuses":
+        filtered_df = filtered_df[
+            filtered_df["status"].astype(str) == selected_status_filter
+        ]
+    if selected_cat_filter != "All Categories":
+        filtered_df = filtered_df[
+            filtered_df["category"].astype(str) == selected_cat_filter
+        ]
+
+    # Live Total Count Summary for Current Selection
+    selected_count = int(len(filtered_df))
+    total_count = int(len(df_herd))
+    active_in_selection = int(
+        (filtered_df["status"].astype(str) == "Active/Healthy").sum()
+    )
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric(
+        "Selected Records Count" if not is_arabic else "عدد السجلات المحددة",
+        f"{selected_count} / {total_count}",
+    )
+    m2.metric(
+        "Active/Healthy in Selection" if not is_arabic else "نشط / سليم ضمن المحدد",
+        active_in_selection,
+    )
+    m3.metric(
+        "Total Herd Ledger Records" if not is_arabic else "إجمالي سجلات القطيع",
+        total_count,
+    )
+
+    display_df = filtered_df.copy()
+    if is_arabic:
+        if "category" in display_df.columns:
+            display_df["category"] = (
+                display_df["category"].astype(str).apply(localize_cell_category)
+            )
+        if "status" in display_df.columns:
+            display_df["status"] = (
+                display_df["status"].astype(str).apply(localize_cell_status)
+            )
+
+    st.dataframe(display_df, width="stretch", hide_index=True)
+
+    csv_export = filtered_df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label=(
+            "📥 Export Filtered Herd Registry (CSV)"
+            if not is_arabic
+            else "📥 تصدير سجل القطيع المصفى (CSV)"
+        ),
+        data=csv_export,
+        file_name=f"herd_registry_{date.today().isoformat()}.csv",
+        mime="text/csv",
+    )
 else:
     st.info(
         "📂 No active records found in the herd database table."

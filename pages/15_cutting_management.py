@@ -525,7 +525,7 @@ with tab3:
                             "Notes": l.get("performance_notes", ""),
                         }
                     )
-            st.dataframe(table_data, use_container_width=True)
+            st.dataframe(table_data, width="stretch")
         else:
             st.info(
                 t(

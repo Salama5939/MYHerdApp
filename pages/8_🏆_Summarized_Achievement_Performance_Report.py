@@ -112,7 +112,7 @@ if not df.empty and not df_herd.empty:
             )
             styled_df = summary_display.style.apply(highlight_rows, axis=1)
 
-        st.dataframe(styled_df, use_container_width=True, hide_index=True)
+        st.dataframe(styled_df, width="stretch", hide_index=True)
 
         # 4. PRINTABLE SUMMARY BUTTON
         st.info(

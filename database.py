@@ -1,10 +1,11 @@
 import streamlit as st
 import psycopg2
 from psycopg2.extras import RealDictCursor
-import pandas as pd
+import pandas as pd  # type: ignore[reportMissingModuleSource]
 import os
 from datetime import datetime
-from supabase import create_client, Client
+import importlib
+from supabase import Client, create_client  # type: ignore[reportMissingImports]
 
 # 1. Try to get values from st.secrets (Local/Streamlit Cloud)
 # 2. If that fails, try to get values from Render Environment Variables (os.environ)
@@ -724,7 +725,6 @@ def get_butchers_lookup(supabase):
 # Overall, these functions encapsulate the database access logic and provide a clean interface for the Streamlit app to retrieve the necessary data without exposing raw SQL queries in the page code.
 # ================================================
 import psycopg2
-import pandas as pd
 import os
 import streamlit as st
 
@@ -747,7 +747,7 @@ def get_biological_asset_valuation():
                 columns = [desc[0] for desc in (cur.description or [])]
                 if not columns:
                     return []
-            return pd.DataFrame(rows, columns=columns).to_dict(orient="records")
+            return [dict(zip(columns, row)) for row in rows]
     except Exception as e:
         print(f"Error in get_biological_asset_valuation: {e}")
         return []

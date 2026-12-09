@@ -89,7 +89,7 @@ if not df_births.empty:
                 "تاريخ الجاهزية للتكاثر": "{:%Y-%m-%d}",
             }
         ),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 

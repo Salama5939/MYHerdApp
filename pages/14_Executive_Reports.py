@@ -1,9 +1,19 @@
-import streamlit as st
-import pandas as pd
-import sys
 import os
+import sys
 import database as db
-from translations import init_language_state, t, apply_rtl_styling
+import pandas as pd
+import streamlit as st
+from translations import apply_rtl_styling, init_language_state, t
+
+# ===================================================
+# 📂 Path management (must precede local report imports)
+parent_dir = os.path.dirname(os.path.dirname(__file__))
+if parent_dir not in sys.path:
+    sys.path.append(parent_dir)
+
+from Herd_reports_Center_2 import render_live_reports_center
+
+# ===================================================
 
 # 🖥️ Force Wide Layout to use full screen space
 st.set_page_config(page_title="Executive Reports & Board Analytics", layout="wide")
@@ -29,23 +39,25 @@ st.title(
 db.draw_home_button()
 st.markdown("---")
 
-# ===================================================
-# 📂 Path management
-parent_dir = os.path.dirname(os.path.dirname(__file__))
-if parent_dir not in sys.path:
-    sys.path.append(parent_dir)
-# ===================================================
-
 # Navigation Tabs for Executive Suites
-tab1, tab2, tab3 = st.tabs(
+tab1, tab2, tab3, tab4 = st.tabs(
     [
         (
             "⚖️ Biological Asset Valuation"
             if not is_arabic
             else "⚖️ تقييم الأصول البيولوجية"
         ),
-        "📊 Tag-Level Unit Economics" if not is_arabic else "📊 اقتصاديات وحدات الأذن",
-        "🌾 Feed Inventory Audit" if not is_arabic else "🌾 مراجعة مخزون الأعلاف",
+        (
+            "📊 Tag-Level Unit Economics"
+            if not is_arabic
+            else "📊 اقتصاديات وحدات الأذن"
+        ),
+        ("🌾 Feed Inventory Audit" if not is_arabic else "🌾 مراجعة مخزون الأعلاف"),
+        (
+            "📥 Live Herd Reports (Excel & PDF)"
+            if not is_arabic
+            else "📥 تقارير القطيع الحية (Excel & PDF)"
+        ),
     ]
 )
 
@@ -59,13 +71,13 @@ with tab1:
         else "رسملة الأصول البيولوجية وتقييم الرؤوس"
     )
     st.markdown(
-        "Active herd headcounts valued against established fixed per-head tier rates."
+        "Active herd headcounts valued against established fixed per-head tier"
+        " rates."
         if not is_arabic
         else "تقييم أعداد القطيع النشط مقابل معدلات الفئات الثابتة لكل رأس."
     )
 
     try:
-        # Fetch data using dedicated db helper function
         bio_data = db.get_biological_asset_valuation()
         if bio_data:
             df_bio = pd.DataFrame(bio_data)
@@ -83,7 +95,7 @@ with tab1:
 
             col1, col2 = st.columns(2)
             col1.metric(
-                "Total Active Headcount" if not is_arabic else "إجمالي القطيع النشط",
+                ("Total Active Headcount" if not is_arabic else "إجمالي القطيع النشط"),
                 f"{total_head:,}",
             )
             col2.metric(
@@ -96,7 +108,7 @@ with tab1:
             )
 
             st.markdown("---")
-            st.dataframe(df_bio, use_container_width=True, hide_index=True)
+            st.dataframe(df_bio, width="stretch", hide_index=True)
 
             csv_bio = df_bio.to_csv(index=False).encode("utf-8")
             st.download_button(
@@ -128,9 +140,13 @@ with tab2:
         else "مراكز ربحية الحيوانات الفردية واقتصاديات الوحدة"
     )
     st.markdown(
-        "Tracking acquisition costs, accumulated feed expenses, and realized sales margins per tag."
+        "Tracking acquisition costs, accumulated feed expenses, and realized"
+        " sales margins per tag."
         if not is_arabic
-        else "تتبع تكاليف الاستحواذ، مصروفات الأعلاف المتراكمة، وهامش المبيعات المحققة لكل رقم أذن."
+        else (
+            "تتبع تكاليف الاستحواذ، مصروفات الأعلاف المتراكمة، وهامش المبيعات"
+            " المحققة لكل رقم أذن."
+        )
     )
 
     try:
@@ -162,7 +178,6 @@ with tab2:
 
             st.markdown("---")
 
-            # Optional status filter if column exists
             if "status" in df_tag.columns:
                 status_list = ["All"] + list(df_tag["status"].dropna().unique())
                 status_filter = st.selectbox(
@@ -172,7 +187,7 @@ with tab2:
                 if status_filter != "All":
                     df_tag = df_tag[df_tag["status"] == status_filter]
 
-            st.dataframe(df_tag, use_container_width=True, hide_index=True)
+            st.dataframe(df_tag, width="stretch", hide_index=True)
 
             csv_tag = df_tag.to_csv(index=False).encode("utf-8")
             st.download_button(
@@ -204,9 +219,13 @@ with tab3:
         else "تقييم مخزون الأعلاف ومراجعة حدود الطلب"
     )
     st.markdown(
-        "Reconciliation of physical inbound purchase logs against active stock levels and weighted-average costs."
+        "Reconciliation of physical inbound purchase logs against active stock"
+        " levels and weighted-average costs."
         if not is_arabic
-        else "مطابقة سجلات واردات المشتريات الفعلية مقابل مستويات المخزون النشط ومتوسط التكاليف المرجحة."
+        else (
+            "مطابقة سجلات واردات المشتريات الفعلية مقابل مستويات المخزون النشط"
+            " ومتوسط التكاليف المرجحة."
+        )
     )
 
     try:
@@ -245,13 +264,19 @@ with tab3:
 
             if not reorder_alerts.empty:
                 st.warning(
-                    f"⚠️ Reorder alert triggered for: {', '.join(reorder_alerts['ingredient_name'].tolist())}"
-                    if not is_arabic
-                    else f"⚠️ تنبيه إعادة الطلب للأصناف التالية: {', '.join(reorder_alerts['ingredient_name'].tolist())}"
+                    (
+                        "⚠️ Reorder alert triggered for:"
+                        f" {', '.join(reorder_alerts['ingredient_name'].tolist())}"
+                        if not is_arabic
+                        else (
+                            "⚠️ تنبيه إعادة الطلب للأصناف التالية:"
+                            f" {', '.join(reorder_alerts['ingredient_name'].tolist())}"
+                        )
+                    )
                 )
 
             st.markdown("---")
-            st.dataframe(df_feed, use_container_width=True, hide_index=True)
+            st.dataframe(df_feed, width="stretch", hide_index=True)
 
             csv_feed = df_feed.to_csv(index=False).encode("utf-8")
             st.download_button(
@@ -273,9 +298,24 @@ with tab3:
     except Exception as e:
         st.error(f"Error loading feed inventory audit: {e}")
 
+# ===================================================
+# TAB 4: Live Herd Reports (Excel & PDF)
+# ===================================================
+with tab4:
+    try:
+        render_live_reports_center(is_arabic=is_arabic)
+    except Exception as e:
+        st.error(f"Error loading live herd reports center: {e}")
+
 st.markdown("---")
 st.info(
-    "💡 Tip: Use 'Ctrl + P' to print or export these executive reports for your board records."
-    if not is_arabic
-    else "💡 نصيحة: استخدم 'Ctrl + P' لطباعة أو تصدير هذه التقارير التنفيذية لسجلات المجلس."
+    (
+        "💡 Tip: Use 'Ctrl + P' to print or export these executive reports for"
+        " your board records."
+        if not is_arabic
+        else (
+            "💡 نصيحة: استخدم 'Ctrl + P' لطباعة أو تصدير هذه التقارير التنفيذية"
+            " لسجلات المجلس."
+        )
+    )
 )

@@ -94,7 +94,7 @@ if not df_herd.empty:
         )
         st.subheader(total_removed_text)
 
-        st.dataframe(display_offtake, use_container_width=True, hide_index=True)
+        st.dataframe(display_offtake, width="stretch", hide_index=True)
 
         # Quick Summary
         summary = off_take_df["status"].value_counts().reset_index()

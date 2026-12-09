@@ -1,7 +1,10 @@
-streamlit 
-pandas  
-plotly
-psycopg2-binary
-sqlalchemy
-supabase
-matplotlib  
+streamlit>=1.60.0
+pandas>=3.1.0
+plotly>=7.2.0
+matplotlib>=3.11.0
+supabase>=2.34.0
+psycopg2-binary>=2.9.0
+openpyxl>=3.1.0
+reportlab>=5.1.0
+arabic-reshaper>=3.1.0
+python-bidi>=0.6.0
