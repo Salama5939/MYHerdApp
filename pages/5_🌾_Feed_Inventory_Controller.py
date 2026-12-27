@@ -295,8 +295,9 @@ if ing_cost_lookup:
 # ===================================================
 # 🗂️ WORKSPACE TABS
 # ===================================================
-t_rec, t_with, t_view, t_adv, t_proto = st.tabs(
+t_recv, t_rec, t_with, t_view, t_adv, t_proto = st.tabs(
     [
+        tr("📥 Supplier Receiving", "📥 استلام الموردين"),
         t("p5_tab_plans"),
         t("p5_tab_withdrawals"),
         t("p5_tab_summary"),
@@ -318,6 +319,142 @@ default_month_idx = (
         else 0
     )
 )
+
+# ===================================================
+# TAB 0: SUPPLIER RECEIVING (STOCK-IN)
+# ===================================================
+with t_recv:
+    st.subheader(
+        tr(
+            "Inbound Supplier Receiving & Stock-In",
+            "استلام واردات الموردين وإضافة الرصيد",
+        )
+    )
+    st.caption(
+        tr(
+            "Records received feed quantities and unit prices directly into warehouse inventory (increases stock immediately).",
+            "تسجيل الكميات المستلمة وأسعار الوحدة مباشرة في مخزون الأعلاف (يزيد الرصيد فوراً).",
+        )
+    )
+
+    with st.form("p5_supplier_receiving_form", clear_on_submit=True):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            r_item = st.selectbox(
+                tr("Feed Ingredient:", "صنف العلف:"),
+                options=inv_items_list,
+                format_func=format_ingredient_label,
+                key="p5_recv_item",
+            )
+            r_qty = st.number_input(
+                tr("Received Quantity (kg):", "الكمية المستلمة (كجم):"),
+                min_value=0.5,
+                step=50.0,
+                value=100.0,
+                key="p5_recv_qty",
+            )
+        with c2:
+            default_cost_val = float(
+                unit_price_map.get(r_item, cost_lookup.get(r_item, 0.0))
+            )
+            r_cost = st.number_input(
+                tr("Unit Cost / kg (EGP):", "تكلفة الكيلوجرام (ج.م):"),
+                min_value=0.0,
+                step=0.25,
+                value=default_cost_val,
+                key="p5_recv_cost",
+            )
+            r_date = st.date_input(
+                tr("Receiving Date:", "تاريخ الاستلام:"),
+                value=date.today(),
+                key="p5_recv_date",
+            )
+        with c3:
+            r_supplier = st.text_input(
+                tr("Supplier / Delivery Note:", "المورد / رقم الإذن:"),
+                value="",
+                key="p5_recv_supplier",
+            )
+            r_notes = st.text_input(
+                tr("Operational Notes:", "ملاحظات التشغيل:"),
+                value="",
+                key="p5_recv_notes",
+            )
+
+        update_master_cost = st.checkbox(
+            tr(
+                "Also update master unit cost for this ingredient (unchecked by default)",
+                "تحديث سعر المكون الأساسي أيضاً بهذا السعر (غير محدد افتراضياً)",
+            ),
+            value=False,
+            key="p5_recv_update_cost",
+        )
+
+        st.caption(
+            tr(
+                f"Current stock of {r_item}: {stock_lookup.get(r_item, 0.0):,.2f} kg | Est. Receipt Value: {r_qty * r_cost:,.2f} EGP",
+                f"الرصيد الحالي لـ {format_ingredient_label(r_item)}: {stock_lookup.get(r_item, 0.0):,.2f} كجم | قيمة الاستلام التقديرية: {r_qty * r_cost:,.2f} ج.م",
+            )
+        )
+
+        submit_recv = st.form_submit_button(
+            tr("📥 Post Supplier Receipt", "📥 تسجيل استلام المورد"),
+            type="primary",
+        )
+
+        if submit_recv:
+            try:
+                note_joined = (
+                    f"[{current_user}] Supplier: {r_supplier.strip()} | {r_notes.strip()}"
+                ).strip(" |")
+                db.log_warehouse_movement(
+                    item_name=r_item,
+                    quantity_shift=float(r_qty),
+                    unit_cost=float(r_cost),
+                    received_date=r_date.isoformat(),
+                    comments=note_joined,
+                )
+                if update_master_cost and float(r_cost) > 0:
+                    new_cost = round(float(r_cost), 3)
+                    if r_item in ing_id_lookup:
+                        db.execute_custom_query(
+                            "UPDATE public.feed_ingredients SET unit_cost_egp = %s WHERE ingredient_id = %s;",
+                            (new_cost, ing_id_lookup[r_item]),
+                            is_select=False,
+                        )
+                    db.execute_custom_query(
+                        "UPDATE public.inventory SET cost_per_kg = %s WHERE TRIM(item_name) = %s;",
+                        (new_cost, r_item),
+                        is_select=False,
+                    )
+                st.success(
+                    tr(
+                        f"Recorded inbound receipt of {r_qty:,.2f} kg for {r_item} ({r_qty * r_cost:,.2f} EGP).",
+                        f"تم تسجيل استلام {r_qty:,.2f} كجم من {format_ingredient_label(r_item)} بقيمة ({r_qty * r_cost:,.2f} ج.م).",
+                    )
+                )
+                refresh_feed_cache_and_rerun()
+            except Exception as e:
+                st.error(f"Database Error: {e}")
+
+    # Recent Inbound Receipts Audit Table
+    st.markdown("---")
+    st.subheader(tr("Recent Inbound Receipts", "أحدث إيصالات الاستلام"))
+    if isinstance(df_inv_logs, pd.DataFrame) and not df_inv_logs.empty:
+        inbound_logs = df_inv_logs.copy()
+        if "quantity_change" in inbound_logs.columns:
+            inbound_logs["quantity_change"] = pd.to_numeric(
+                inbound_logs["quantity_change"], errors="coerce"
+            ).fillna(0.0)
+            inbound_logs = inbound_logs[inbound_logs["quantity_change"] > 0]
+        if "id" in inbound_logs.columns:
+            inbound_logs = inbound_logs.sort_values("id", ascending=False)
+        if not inbound_logs.empty:
+            st.dataframe(inbound_logs.head(25), width="stretch", hide_index=True)
+        else:
+            st.info(tr("No inbound receipts found yet.", "لا توجد إيصالات استلام بعد."))
+    else:
+        st.info(tr("No warehouse movement logs available.", "لا توجد حركات مخزنية متاحة."))
 
 # ===================================================
 # TAB 1: MONTHLY RATION PLANS (STANDARDIZED STEP 1 LAYOUT)
