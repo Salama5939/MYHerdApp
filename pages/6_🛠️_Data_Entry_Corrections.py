@@ -50,6 +50,8 @@ PK_MAP = {
     "weight_logs": "id",
     "inventory": "item_name",
     "inventory_logs": "id",
+    "feed_ingredients": "ingredient_id",
+    "monthly_ration_plans": "plan_id",
 }
 
 CANONICAL_CATEGORIES = [
@@ -70,6 +72,8 @@ CANONICAL_STATUSES = [
     "Zakate",
 ]
 
+NON_SALE_EXIT_STATUSES = {"Slaughtered", "Died", "Zakate", "LostTag#"}
+
 NUMERIC_COLUMNS = {
     "purchase_price",
     "sale_price",
@@ -81,6 +85,9 @@ NUMERIC_COLUMNS = {
     "reorder_level_kg",
     "cost_per_kg",
     "quantity_change",
+    "unit_cost_egp",
+    "rough_food_kg_head",
+    "dry_food_kg_head",
 }
 
 DATE_COLUMNS = {
@@ -98,6 +105,7 @@ BOOL_INT_COLUMNS = {
     "ledger_synced",
     "bridge_synced",
     "is_active",
+    "is_baseline_stocktake",
 }
 
 
@@ -233,6 +241,14 @@ def parse_date_safe(val) -> date:
     return date.today()
 
 
+def parse_date_optional(val):
+    if val is not None and pd.notna(val) and str(val).strip() != "":
+        dt = pd.to_datetime(val, errors="coerce")
+        if pd.notna(dt):
+            return dt.date()
+    return None
+
+
 def parse_float_safe(val, default: float = 0.0) -> float:
     if val is not None and pd.notna(val) and str(val).strip() != "":
         num = pd.to_numeric(val, errors="coerce")
@@ -246,9 +262,9 @@ def parse_float_safe(val, default: float = 0.0) -> float:
 # ===================================================
 st.title(t("nav_6"))
 st.caption(
-    "Targeted Data Corrections, Physical Stocktake Reconciliation & Full Audit Trail"
+    "Central Correction Hub: Livestock Cleanup, Targeted Record Editing, Stocktake Reconciliation & Audit Trail"
     if not is_arabic
-    else "تصحيح البيانات المستهدف، تسوية الجرد الفعلي، وسجل المراجعة الكامل"
+    else "مركز التصحيح الرئيسي: تصحيح بيانات القطيع، تعديل السجلات المستهدف، تسوية الجرد، وسجل المراجعة"
 )
 
 h_col1, h_col2, h_col3 = st.columns([2, 4, 2])
@@ -265,8 +281,9 @@ st.markdown("---")
 # ===================================================
 # 🗂️ MAIN WORKSPACE TABS
 # ===================================================
-tab_edit, tab_stock, tab_log = st.tabs(
+tab_herd, tab_edit, tab_stock, tab_log = st.tabs(
     [
+        "🐑 Livestock Corrections" if not is_arabic else "🐑 تصحيح بيانات القطيع",
         "🎯 Targeted Record Correction" if not is_arabic else "🎯 تصحيح سجل مستهدف",
         (
             "⚖️ Physical Stocktake Reconciliation"
@@ -278,7 +295,341 @@ tab_edit, tab_stock, tab_log = st.tabs(
 )
 
 # ===================================================
-# TAB 1: TARGETED RECORD CORRECTION
+# TAB 1: LIVESTOCK CORRECTIONS (MULTI-FIELD + CLEANUP FILTERS)
+# ===================================================
+with tab_herd:
+    st.subheader(
+        "Livestock Registry Cleanup & Multi-Field Editor"
+        if not is_arabic
+        else "تنظيف وتصحيح سجل القطيع (تعديل متعدد الحقول)"
+    )
+
+    try:
+        df_herd = db.get_table_data("herd")
+    except Exception as e:
+        st.error(f"Error loading herd table: {e}")
+        df_herd = pd.DataFrame()
+
+    if df_herd is None or df_herd.empty:
+        st.info(
+            "No livestock records found in public.herd."
+            if not is_arabic
+            else "لا توجد سجلات قطيع في جدول public.herd."
+        )
+    else:
+        work_h = df_herd.copy()
+        work_h["_status_clean"] = work_h["status"].fillna("").astype(str).str.strip()
+        work_h["_cat_norm"] = work_h["category"].apply(normalize_category)
+        purchase_prices = (
+            work_h["purchase_price"]
+            if "purchase_price" in work_h.columns
+            else pd.Series(0.0, index=work_h.index)
+        )
+        sale_prices = (
+            work_h["sale_price"]
+            if "sale_price" in work_h.columns
+            else pd.Series(0.0, index=work_h.index)
+        )
+        work_h["_pp"] = pd.to_numeric(purchase_prices, errors="coerce").fillna(0.0)
+        work_h["_sp"] = pd.to_numeric(sale_prices, errors="coerce").fillna(0.0)
+        work_h["_has_sale_date"] = (
+            work_h["sale_date"].notna()
+            & (work_h["sale_date"].fillna("").astype(str).str.strip() != "")
+            if "sale_date" in work_h.columns
+            else False
+        )
+        work_h["_is_small"] = work_h["_cat_norm"].str.contains(
+            "small", case=False, na=False
+        )
+
+        # Quick KPI Strip
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric(
+            "Total Herd Rows" if not is_arabic else "إجمالي سجلات القطيع",
+            f"{len(work_h):,}",
+        )
+        k2.metric(
+            "Zero-Price Non-Lambs" if not is_arabic else "بالغين بدون سعر شراء",
+            f"{int(((work_h['_pp'] <= 0) & (~work_h['_is_small'])).sum()):,}",
+        )
+        k3.metric(
+            "Sold Missing Price/Date" if not is_arabic else "مباع ناقص السعر/التاريخ",
+            f"{int(((work_h['_status_clean'] == 'Sold') & ((work_h['_sp'] <= 0) | (~work_h['_has_sale_date']))).sum()):,}",
+        )
+        k4.metric(
+            (
+                "Non-Sale Exits Missing Date"
+                if not is_arabic
+                else "خروج غير بيعي بدون تاريخ"
+            ),
+            f"{int((work_h['_status_clean'].isin(NON_SALE_EXIT_STATUSES) & (~work_h['_has_sale_date'])).sum()):,}",
+        )
+
+        # Cleanup Filter Selector
+        filter_opts = {
+            "ALL": "All Herd Records" if not is_arabic else "جميع سجلات القطيع",
+            "ZERO_PRICE_NON_LAMB": (
+                "Zero/Missing Purchase Price (Non-Lambs)"
+                if not is_arabic
+                else "بدون سعر شراء (غير الحملان الصغيرة)"
+            ),
+            "SOLD_MISSING": (
+                "Sold — Missing Sale Price or Date"
+                if not is_arabic
+                else "مباع — ناقص سعر أو تاريخ البيع"
+            ),
+            "NON_SALE_MISSING_DATE": (
+                "Non-Sale Exits (Died/Slaughtered/Zakate/LostTag#) — Missing Exit Date"
+                if not is_arabic
+                else "خروج غير بيعي — بدون تاريخ الخروج"
+            ),
+            "LOST_TAG": (
+                "LostTag# Records Only" if not is_arabic else "سجلات LostTag# فقط"
+            ),
+        }
+
+        fc1, fc2 = st.columns([3, 2])
+        with fc1:
+            sel_filter = st.selectbox(
+                "Cleanup Queue Filter:" if not is_arabic else "تصفية قائمة التصحيح:",
+                options=list(filter_opts.keys()),
+                format_func=lambda k: filter_opts[k],
+                key="herd_corr_filter",
+            )
+        with fc2:
+            tag_search = st.text_input(
+                "Quick Search Tag #:" if not is_arabic else "بحث سريع برقم البطاقة:",
+                value="",
+                key="herd_corr_search",
+            ).strip()
+
+        filtered_h = work_h.copy()
+        if sel_filter == "ZERO_PRICE_NON_LAMB":
+            filtered_h = filtered_h[
+                (filtered_h["_pp"] <= 0) & (~filtered_h["_is_small"])
+            ]
+        elif sel_filter == "SOLD_MISSING":
+            filtered_h = filtered_h[
+                (filtered_h["_status_clean"] == "Sold")
+                & ((filtered_h["_sp"] <= 0) | (~filtered_h["_has_sale_date"]))
+            ]
+        elif sel_filter == "NON_SALE_MISSING_DATE":
+            filtered_h = filtered_h[
+                filtered_h["_status_clean"].isin(NON_SALE_EXIT_STATUSES)
+                & (~filtered_h["_has_sale_date"])
+            ]
+        elif sel_filter == "LOST_TAG":
+            filtered_h = filtered_h[filtered_h["_status_clean"] == "LostTag#"]
+
+        if tag_search:
+            filtered_h = filtered_h[
+                filtered_h["tag_no"]
+                .astype(str)
+                .str.contains(tag_search, case=False, na=False)
+            ]
+
+        display_cols = [
+            c
+            for c in [
+                "tag_no",
+                "category",
+                "status",
+                "birth_date",
+                "purchase_date",
+                "purchase_price",
+                "sale_date",
+                "sale_price",
+            ]
+            if c in filtered_h.columns
+        ]
+        st.dataframe(
+            filtered_h[display_cols],
+            width="stretch",
+            hide_index=True,
+        )
+
+        if filtered_h.empty:
+            st.success(
+                "All clear! No records match the current cleanup filter."
+                if not is_arabic
+                else "ممتاز! لا توجد سجلات مطابقة لفلتر التصحيح الحالي."
+            )
+        else:
+            st.markdown("---")
+            tag_opts = filtered_h["tag_no"].astype(str).tolist()
+            sel_tag = st.selectbox(
+                (
+                    "Select Tag # to Correct:"
+                    if not is_arabic
+                    else "اختر رقم البطاقة للتصحيح:"
+                ),
+                options=tag_opts,
+                key="herd_corr_tag_select",
+            )
+            cur_row = df_herd[df_herd["tag_no"].astype(str) == str(sel_tag)].iloc[0]
+
+            with st.form(f"herd_multi_edit_form_{sel_tag}"):
+                e1, e2, e3 = st.columns(3)
+                cur_cat = normalize_category(cur_row.get("category", ""))
+                cat_idx = (
+                    CANONICAL_CATEGORIES.index(cur_cat)
+                    if cur_cat in CANONICAL_CATEGORIES
+                    else 0
+                )
+                with e1:
+                    new_cat = st.selectbox(
+                        "Category" if not is_arabic else "الفئة",
+                        options=CANONICAL_CATEGORIES,
+                        index=cat_idx,
+                        format_func=localize_category,
+                    )
+                cur_st = str(cur_row.get("status", "") or "").strip()
+                st_idx = (
+                    CANONICAL_STATUSES.index(cur_st)
+                    if cur_st in CANONICAL_STATUSES
+                    else 0
+                )
+                with e2:
+                    new_status = st.selectbox(
+                        "Status" if not is_arabic else "الحالة",
+                        options=CANONICAL_STATUSES,
+                        index=st_idx,
+                    )
+                with e3:
+                    new_pp = st.number_input(
+                        "Purchase Price (EGP)" if not is_arabic else "سعر الشراء (ج.م)",
+                        min_value=0.0,
+                        step=100.0,
+                        value=parse_float_safe(cur_row.get("purchase_price"), 0.0),
+                    )
+
+                e4, e5, e6 = st.columns(3)
+                cur_bdate = parse_date_optional(cur_row.get("birth_date"))
+                cur_sdate = parse_date_optional(cur_row.get("sale_date"))
+                with e4:
+                    new_bdate = st.date_input(
+                        (
+                            "Birth Date (optional)"
+                            if not is_arabic
+                            else "تاريخ الميلاد (اختياري)"
+                        ),
+                        value=cur_bdate,
+                    )
+                with e5:
+                    new_sdate = st.date_input(
+                        "Sale / Exit Date" if not is_arabic else "تاريخ البيع / الخروج",
+                        value=cur_sdate,
+                    )
+                with e6:
+                    new_sp = st.number_input(
+                        (
+                            "Sale Price (EGP — 0 allowed for non-sale exits)"
+                            if not is_arabic
+                            else "سعر البيع (0 مسموح للخروج غير البيعي)"
+                        ),
+                        min_value=0.0,
+                        step=100.0,
+                        value=parse_float_safe(cur_row.get("sale_price"), 0.0),
+                    )
+
+                herd_reason = st.text_input(
+                    (
+                        "Correction Reason / Manager Verification Note:"
+                        if not is_arabic
+                        else "سبب التصحيح / مرجع مراجعة المدير:"
+                    ),
+                    value="",
+                )
+
+                if st.form_submit_button(
+                    (
+                        "💾 Save Livestock Corrections"
+                        if not is_arabic
+                        else "💾 حفظ تصحيحات البطاقة"
+                    ),
+                    type="primary",
+                ):
+                    if new_status == "Sold" and (new_sp <= 0 or new_sdate is None):
+                        st.error(
+                            "Sold animals require both Sale Price > 0 and Sale Date."
+                            if not is_arabic
+                            else "الحيوانات المباعة تتطلب سعر بيع أكبر من صفر وتاريخ بيع."
+                        )
+                    elif new_status in NON_SALE_EXIT_STATUSES and new_sdate is None:
+                        st.error(
+                            f"Status '{new_status}' requires an Exit Date (Sale Price can stay 0)."
+                            if not is_arabic
+                            else f"الحالة '{new_status}' تتطلب تاريخ خروج (يمكن ترك سعر البيع 0)."
+                        )
+                    else:
+                        updates = [
+                            ("category", cur_row.get("category"), new_cat),
+                            ("status", cur_row.get("status"), new_status),
+                            (
+                                "purchase_price",
+                                parse_float_safe(cur_row.get("purchase_price"), 0.0),
+                                float(new_pp),
+                            ),
+                            (
+                                "sale_price",
+                                parse_float_safe(cur_row.get("sale_price"), 0.0),
+                                float(new_sp),
+                            ),
+                        ]
+                        if "birth_date" in df_herd.columns and new_bdate is not None:
+                            updates.append(
+                                (
+                                    "birth_date",
+                                    cur_bdate.isoformat() if cur_bdate else "",
+                                    new_bdate.isoformat(),
+                                )
+                            )
+                        if "sale_date" in df_herd.columns and new_sdate is not None:
+                            updates.append(
+                                (
+                                    "sale_date",
+                                    cur_sdate.isoformat() if cur_sdate else "",
+                                    new_sdate.isoformat(),
+                                )
+                            )
+
+                        changed_cnt = 0
+                        try:
+                            for col_nm, old_v, new_v in updates:
+                                if str(old_v or "").strip() != str(new_v or "").strip():
+                                    db.update_table_record(
+                                        "herd", "tag_no", sel_tag, col_nm, new_v
+                                    )
+                                    log_correction_audit(
+                                        action_type="LIVESTOCK_UPDATE",
+                                        target_table="herd",
+                                        record_pk="tag_no",
+                                        record_id=str(sel_tag),
+                                        column_name=col_nm,
+                                        old_value=old_v,
+                                        new_value=new_v,
+                                        reason_notes=herd_reason,
+                                    )
+                                    changed_cnt += 1
+                            if changed_cnt > 0:
+                                clear_table_cache()
+                                st.success(
+                                    f"Updated {changed_cnt} field(s) for Tag #{sel_tag} and logged audit trail."
+                                    if not is_arabic
+                                    else f"تم تحديث {changed_cnt} حقول للبطاقة #{sel_tag} وتسجيلها في سجل المراجعة."
+                                )
+                                st.rerun()
+                            else:
+                                st.info(
+                                    "No changes detected."
+                                    if not is_arabic
+                                    else "لم يتم رصد أي تغييرات."
+                                )
+                        except Exception as e:
+                            st.error(f"Update failed: {e}")
+
+# ===================================================
+# TAB 2: TARGETED RECORD CORRECTION
 # ===================================================
 with tab_edit:
     table_labels = {
@@ -302,6 +653,16 @@ with tab_edit:
             "inventory_logs — Stock Movement Ledger"
             if not is_arabic
             else "inventory_logs — سجل حركات المخزن"
+        ),
+        "feed_ingredients": (
+            "feed_ingredients — Master Feed Costs"
+            if not is_arabic
+            else "feed_ingredients — أسعار الأعلاف الأساسية"
+        ),
+        "monthly_ration_plans": (
+            "monthly_ration_plans — Ration Plans"
+            if not is_arabic
+            else "monthly_ration_plans — خطط العلائق الشهرية"
         ),
     }
 
@@ -468,6 +829,7 @@ with tab_edit:
                         "quantity_kg",
                         "quantity_change",
                         "cost_per_kg",
+                        "unit_cost_egp",
                     }
                     else 1.0
                 )
@@ -479,7 +841,11 @@ with tab_edit:
                     ),
                     value=parse_float_safe(current_val, 0.0),
                     step=float(step_val),
-                    format="%.4f" if column_to_edit == "cost_per_kg" else "%.2f",
+                    format=(
+                        "%.4f"
+                        if column_to_edit in {"cost_per_kg", "unit_cost_egp"}
+                        else "%.2f"
+                    ),
                     key="corr_val_num",
                 )
             else:
@@ -503,7 +869,6 @@ with tab_edit:
             key="corr_reason_input",
         )
 
-        # Before vs After Preview
         st.info(
             (
                 f"**Change Preview:** `{table_choice}` | `{current_pk} = {record_id}` | `{column_to_edit}` : "
@@ -600,7 +965,7 @@ with tab_edit:
                     )
 
 # ===================================================
-# TAB 2: PHYSICAL STOCKTAKE RECONCILIATION
+# TAB 3: PHYSICAL STOCKTAKE RECONCILIATION
 # ===================================================
 with tab_stock:
     st.subheader(
@@ -750,7 +1115,7 @@ with tab_stock:
         st.dataframe(df_inv_curr, width="stretch", hide_index=True)
 
 # ===================================================
-# TAB 3: CORRECTION AUDIT LOG
+# TAB 4: CORRECTION AUDIT LOG
 # ===================================================
 with tab_log:
     st.subheader(

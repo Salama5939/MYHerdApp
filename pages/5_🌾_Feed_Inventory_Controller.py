@@ -1,7 +1,7 @@
+from datetime import date
 import os
 import sys
-from datetime import date
-
+from typing import Dict, Optional, Tuple
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -24,7 +24,7 @@ if parent_dir not in sys.path:
     sys.path.append(parent_dir)
 
 import database as db
-from translations import TRANSLATIONS, apply_rtl_styling, init_language_state, t
+from translations import apply_rtl_styling, init_language_state, t
 
 # ===================================================
 # 🔒 SECURITY & LANGUAGE INITIALIZATION
@@ -37,8 +37,12 @@ init_language_state()
 apply_rtl_styling()
 
 is_arabic = st.session_state.get("language", "English") == "العربية (Arabic)"
-ar_dict = TRANSLATIONS.get("العربية (Arabic)", {})
 current_user = st.session_state.get("username", "operator")
+
+
+def tr(en_text: str, ar_text: str) -> str:
+    return ar_text if is_arabic else en_text
+
 
 HERD_CATEGORIES = [
     "Fattening",
@@ -49,107 +53,36 @@ HERD_CATEGORIES = [
     "(Small) (Male)",
 ]
 
-FATTENING_TIERS = ["< 30 kg", "30-45 kg", "> 45 kg"]
-
+RECIPE_TYPES = ["Fattening", "General Herd"]
+FATTENING_TIERS = ["< 30 kg", "30-45 kg", "> 45 kg", "ALL"]
 DEFAULT_INGREDIENTS = [
-    "Soya Bean",
-    "Wheat",
+    "Barseem Heghaz",
+    "Hay Bean",
+    "Barley",
     "Corn",
     "Radda",
-    "Hay Bean",
-    "Barseem Hegazy",
-    "Additions",
+    "Wheat",
+    "Soybean",
 ]
 
 
-def normalize_category(val) -> str:
-    text = str(val).strip() if pd.notna(val) else ""
-    if text == "Ewe":
-        return "Ewes"
-    if text in (
-        "(Small) - (Female))",
-        "(Small) - (Female)",
-        "Small - Female",
-        "Small-Female",
-    ):
-        return "(Small) (Female)"
-    if text in ("(Small) - (Male)", "Small - Male", "Small-Male"):
-        return "(Small) (Male)"
-    return text
-
-
-def localize_category(cat_code: str) -> str:
-    if not is_arabic:
-        return cat_code
-    mapping = {
-        "Fattening": "تسمين",
-        "Ewes": "نعاج",
-        "Pregnant": "حامل",
-        "Permanent Sire": "كبش رئيسي",
-        "(Small) (Female)": "صغير - أنثى",
-        "(Small) (Male)": "صغير - ذكر",
-    }
-    return mapping.get(cat_code, ar_dict.get(cat_code, cat_code))
-
-
-def localize_ingredient(item_name: str) -> str:
-    if not is_arabic:
-        return item_name
-    ar_name = ar_dict.get(item_name, item_name)
-    return f"{item_name} ({ar_name})" if ar_name != item_name else item_name
-
-
-def classify_fattening_weight(weight_kg: float) -> str:
-    if weight_kg < 30.0:
-        return "< 30 kg"
-    if weight_kg <= 45.0:
-        return "30-45 kg"
-    return "> 45 kg"
-
-
-def parse_breakdown(breakdown_str: str) -> dict:
-    result = {}
-    if not breakdown_str or pd.isna(breakdown_str):
-        return result
-    for part in str(breakdown_str).split(","):
-        if ":" in part:
-            k, v = part.split(":", 1)
-            k_clean = k.strip()
-            v_clean = v.replace("%", "").strip()
-            try:
-                pct = float(v_clean)
-                if pct > 0:
-                    result[k_clean] = pct
-            except ValueError:
-                continue
-    return result
-
-
-def serialize_breakdown(pct_dict: dict) -> str:
-    parts = [f"{k}:{v:.2f}%" for k, v in pct_dict.items() if float(v) > 0]
-    return ", ".join(parts)
-
-
-def ensure_schedule_table():
-    ddl = """
-    CREATE TABLE IF NOT EXISTS public.monthly_feed_schedules (
-        id SERIAL PRIMARY KEY,
-        effective_month TEXT NOT NULL,
-        category TEXT NOT NULL,
-        weight_tier TEXT NOT NULL DEFAULT 'All',
-        daily_ration_kg REAL NOT NULL DEFAULT 1.5,
-        calculated_mix_cost_per_kg REAL NOT NULL DEFAULT 0.0,
-        recipe_breakdown TEXT NOT NULL DEFAULT '',
-        is_locked BOOLEAN NOT NULL DEFAULT FALSE,
-        updated_by TEXT,
-        updated_at TIMESTAMP DEFAULT NOW(),
-        UNIQUE (effective_month, category, weight_tier)
-    );
-    """
+def refresh_feed_cache_and_rerun():
     try:
-        db.execute_custom_query(ddl, is_select=False)
+        db.get_table_data.clear()
     except Exception:
         pass
+    try:
+        st.cache_data.clear()
+    except Exception:
+        pass
+    st.rerun()
+
+
+def format_ingredient_label(item_name: str) -> str:
+    translated = t(item_name)
+    if is_arabic and translated != item_name:
+        return f"{item_name} ({translated})"
+    return translated
 
 
 def get_month_options() -> list:
@@ -162,246 +95,105 @@ def get_month_options() -> list:
     return months
 
 
-def load_all_feed_data():
-    ensure_schedule_table()
-    df_inv = db.get_table_data("inventory")
-    df_herd = db.get_table_data("herd")
-    df_weights = db.get_table_data("weight_logs")
-    try:
-        schedules_result = db.execute_custom_query(
-            "SELECT * FROM public.monthly_feed_schedules ORDER BY effective_month DESC, category, weight_tier;",
-            is_select=True,
-        )
-        df_schedules = (
-            schedules_result
-            if isinstance(schedules_result, pd.DataFrame)
-            else pd.DataFrame()
-        )
-    except Exception:
-        df_schedules = pd.DataFrame()
-    try:
-        df_legacy_recipes = db.get_table_data("feed_recipes")
-    except Exception:
-        df_legacy_recipes = pd.DataFrame()
-    try:
-        df_logs = db.execute_custom_query(
-            "SELECT * FROM public.inventory_logs ORDER BY id DESC LIMIT 200;",
-            is_select=True,
-        )
-    except Exception:
-        df_logs = pd.DataFrame()
-    return df_inv, df_herd, df_weights, df_schedules, df_legacy_recipes, df_logs
+def normalize_ingredient_key(item_name: str) -> str:
+    """Return a stable canonical name for feed ingredient variants."""
+    key = str(item_name or "").strip().lower().replace("_", " ")
+    key = " ".join(key.split())
+
+    if key in ("soybean", "soybeans", "soya bean", "soya beans"):
+        return "Soybeans"
+    if key in ("barseem heghaz", "barseem hegazy", "barseem hegaz"):
+        return "Barseem Hegazy"
+    if key in ("hay bean", "haybean", "beans hay"):
+        return "Hay Bean"
+    if key == "barley":
+        return "Barley"
+
+    return str(item_name).strip()
 
 
-def resolve_recipe_for_cohort(
-    target_month: str,
-    category: str,
-    weight_tier: str,
-    df_schedules: pd.DataFrame,
-    df_legacy_recipes: pd.DataFrame,
-) -> dict:
-    if df_schedules is not None and not df_schedules.empty:
-        exact = df_schedules[
-            (df_schedules["effective_month"] == target_month)
-            & (df_schedules["category"] == category)
-            & (df_schedules["weight_tier"] == weight_tier)
-        ]
-        if not exact.empty:
-            row = exact.iloc[0]
-            return {
-                "source": f"{target_month} ({weight_tier})",
-                "daily_ration_kg": float(row["daily_ration_kg"]),
-                "cost_per_kg": float(row["calculated_mix_cost_per_kg"]),
-                "breakdown": parse_breakdown(row["recipe_breakdown"]),
-            }
+def is_rough_ingredient(ing_nm: str, ing_group_lookup: Dict[str, str]) -> bool:
+    """Keeps Soybean in Dry Food and Barseem/Hay Bean in Rough Food."""
+    canon = normalize_ingredient_key(ing_nm)
+    if canon == "Soybeans":
+        return False
+    if canon in ("Barseem Hegazy", "Hay Bean"):
+        return True
+    return ing_group_lookup.get(ing_nm) == "Rough Food"
 
-        same_month_all = df_schedules[
-            (df_schedules["effective_month"] == target_month)
-            & (df_schedules["category"] == category)
-            & (df_schedules["weight_tier"] == "All")
-        ]
-        if not same_month_all.empty:
-            row = same_month_all.iloc[0]
-            return {
-                "source": f"{target_month} (All)",
-                "daily_ration_kg": float(row["daily_ration_kg"]),
-                "cost_per_kg": float(row["calculated_mix_cost_per_kg"]),
-                "breakdown": parse_breakdown(row["recipe_breakdown"]),
-            }
 
-        prior = df_schedules[
-            (df_schedules["effective_month"] <= target_month)
-            & (df_schedules["category"] == category)
-            & (df_schedules["weight_tier"].isin([weight_tier, "All"]))
-        ].sort_values(by="effective_month", ascending=False)
-        if not prior.empty:
-            row = prior.iloc[0]
-            return {
-                "source": f"Carryover {row['effective_month']} ({row['weight_tier']})",
-                "daily_ration_kg": float(row["daily_ration_kg"]),
-                "cost_per_kg": float(row["calculated_mix_cost_per_kg"]),
-                "breakdown": parse_breakdown(row["recipe_breakdown"]),
-            }
-
-    legacy_key = "Fattening" if category == "Fattening" else "General Herd"
-    if df_legacy_recipes is not None and not df_legacy_recipes.empty:
-        leg = df_legacy_recipes[df_legacy_recipes["recipe_type"] == legacy_key]
-        if not leg.empty:
-            row = leg.iloc[0]
-            default_daily = 1.8 if category == "Fattening" else 1.2
-            return {
-                "source": f"Default ({legacy_key})",
-                "daily_ration_kg": default_daily,
-                "cost_per_kg": float(row["calculated_mix_cost_per_kg"]),
-                "breakdown": parse_breakdown(row["recipe_breakdown"]),
-            }
-
+def build_unit_price_map(
+    items_list: list,
+    ing_cost_lookup: Dict[str, float],
+    cost_lookup: Dict[str, float],
+) -> Dict[str, float]:
+    """Builds live unit prices with Barley locked at 19.00 EGP/kg."""
     return {
-        "source": "Unconfigured",
-        "daily_ration_kg": 1.5 if category == "Fattening" else 1.0,
-        "cost_per_kg": 0.0,
-        "breakdown": {},
+        m: (
+            19.000
+            if normalize_ingredient_key(m) == "Barley"
+            else round(float(ing_cost_lookup.get(m, cost_lookup.get(m, 0.0))), 3)
+        )
+        for m in items_list
     }
 
 
-def compute_active_cohort_demands(
-    target_month: str,
-    df_herd: pd.DataFrame,
-    df_weights: pd.DataFrame,
-    df_schedules: pd.DataFrame,
-    df_legacy_recipes: pd.DataFrame,
-    default_fat_weight_kg: float = 35.0,
-):
-    if df_herd is None or df_herd.empty:
-        return pd.DataFrame(), pd.DataFrame()
-
-    excluded = set(db.get_excluded_statuses())
-    active_df = df_herd[~df_herd["status"].isin(excluded)].copy()
-    if active_df.empty:
-        return pd.DataFrame(), pd.DataFrame()
-
-    active_df["category"] = active_df["category"].apply(normalize_category)
-
-    latest_weights = {}
-    if (
-        df_weights is not None
-        and not df_weights.empty
-        and "tag_no" in df_weights.columns
-    ):
-        w_copy = df_weights.copy()
-        if "weigh_date" in w_copy.columns:
-            w_copy["weigh_date_dt"] = pd.to_datetime(
-                w_copy["weigh_date"], errors="coerce"
-            )
-            w_copy = w_copy.sort_values(by=["tag_no", "weigh_date_dt"])
-        for _, w_row in w_copy.iterrows():
-            t_key = str(w_row["tag_no"]).strip()
-            weight_value = w_row.get("weight_kg")
-            w_val = (
-                pd.to_numeric(weight_value, errors="coerce")
-                if weight_value is not None
-                else float("nan")
-            )
-            if t_key and pd.notna(w_val) and float(w_val) > 0:
-                latest_weights[t_key] = float(w_val)
-
-    cohort_rows = []
-    for _, a_row in active_df.iterrows():
-        tag_id = str(a_row.get("tag_no", "")).strip()
-        cat_name = a_row["category"]
-        if cat_name == "Fattening":
-            w_kg = latest_weights.get(tag_id, default_fat_weight_kg)
-            tier = classify_fattening_weight(w_kg)
-        else:
-            w_kg = latest_weights.get(tag_id, None)
-            tier = "All"
-
-        cohort_rows.append(
-            {
-                "tag_no": tag_id,
-                "category": cat_name,
-                "weight_tier": tier,
-                "latest_weight_kg": w_kg,
-            }
+def load_all_feed_data():
+    df_inv = db.get_table_data("inventory")
+    df_ingredients = db.fetch_feed_ingredients()
+    df_ration_summary = db.fetch_daily_ration_summary()
+    df_inv_logs = db.get_table_data("inventory_logs")
+    df_tx = db.get_table_data("financial_transactions")
+    df_herd = db.get_table_data("herd")
+    df_weights = db.get_table_data("weight_logs")
+    try:
+        plans_res = db.execute_custom_query(
+            "SELECT * FROM public.monthly_ration_plans ORDER BY schedule_month DESC, category, weight_tier;",
+            is_select=True,
         )
-
-    animals_mapped_df = pd.DataFrame(cohort_rows)
-    grouped = animals_mapped_df.groupby(
-        ["category", "weight_tier"], as_index=False
-    ).agg(headcount=("tag_no", "count"), avg_weight_kg=("latest_weight_kg", "mean"))
-
-    summary_records = []
-    ingredient_totals = {}
-
-    for _, g_row in grouped.iterrows():
-        cat_name = g_row["category"]
-        tier = g_row["weight_tier"]
-        heads = int(g_row["headcount"])
-        avg_w = g_row["avg_weight_kg"]
-
-        recipe = resolve_recipe_for_cohort(
-            target_month, cat_name, tier, df_schedules, df_legacy_recipes
-        )
-        daily_per_head = recipe["daily_ration_kg"]
-        total_daily_kg = round(heads * daily_per_head, 2)
-        est_daily_cost = round(total_daily_kg * recipe["cost_per_kg"], 2)
-
-        summary_records.append(
-            {
-                "Category": cat_name,
-                "Weight Tier": tier,
-                "Active Headcount": heads,
-                "Avg Weight (kg)": round(float(avg_w), 1) if pd.notna(avg_w) else None,
-                "Daily Ration / Head (kg)": daily_per_head,
-                "Total Daily Feed (kg)": total_daily_kg,
-                "Est. Daily Cost": est_daily_cost,
-                "Active Schedule": recipe["source"],
-            }
-        )
-
-        for ing_name, pct in recipe["breakdown"].items():
-            ing_kg = total_daily_kg * (pct / 100.0)
-            ingredient_totals[ing_name] = ingredient_totals.get(ing_name, 0.0) + ing_kg
-
-    ing_rows = [
-        {"Ingredient": k, "Daily Required (kg)": round(v, 2)}
-        for k, v in sorted(ingredient_totals.items())
-    ]
-    return pd.DataFrame(summary_records), pd.DataFrame(ing_rows)
+        df_plans = plans_res if isinstance(plans_res, pd.DataFrame) else pd.DataFrame()
+    except Exception:
+        df_plans = pd.DataFrame()
+    return (
+        df_inv,
+        df_ingredients,
+        df_plans,
+        df_ration_summary,
+        df_inv_logs,
+        df_tx,
+        df_herd,
+        df_weights,
+    )
 
 
 # ===================================================
 # 🧭 HEADER & REFRESH BAR
 # ===================================================
 st.title(t("nav_5"))
-st.caption(
-    "Flow-Based Warehouse Inventory, Monthly & Weight-Tier Recipes, Vouchers & Audit"
-    if not is_arabic
-    else "إدارة المخزون والخلطات الشهرية وشرائح التسمين والسندات والمراجعة"
-)
+st.caption(t("p5_caption"))
 
 col_h1, col_h2, col_h3 = st.columns([2, 4, 2])
 with col_h1:
     db.draw_home_button()
 with col_h3:
-    refresh_label = (
-        "🔄 Refresh Feed Data" if not is_arabic else "🔄 تحديث بيانات الأعلاف"
-    )
-    if st.button(refresh_label, width="stretch"):
-        try:
-            db.get_table_data.clear()
-        except Exception:
-            pass
-        st.rerun()
+    if st.button(t("p5_refresh_btn"), width="stretch"):
+        refresh_feed_cache_and_rerun()
 
 st.markdown("---")
 
 # ===================================================
 # 🌾 LOAD LIVE DATA
 # ===================================================
-df_inv, df_herd, df_weights, df_schedules, df_legacy_recipes, df_logs = (
-    load_all_feed_data()
-)
+(
+    df_inv,
+    df_ingredients,
+    df_plans,
+    df_ration_summary,
+    df_inv_logs,
+    df_tx,
+    df_herd,
+    df_weights,
+) = load_all_feed_data()
 
 if df_inv is None or df_inv.empty:
     df_inv = pd.DataFrame(
@@ -414,937 +206,1077 @@ if df_inv is None or df_inv.empty:
         ]
     )
 
-active_inv = (
-    df_inv[df_inv["is_active"] == 1].copy()
-    if "is_active" in df_inv.columns and not df_inv.empty
-    else df_inv.copy()
+# Live ration-eligible headcount resolution (1 row = 1 animal, Active/Healthy, excludes unweaned <= 61d)
+live_eligible_counts: Dict[str, int] = {cat: 0 for cat in HERD_CATEGORIES}
+_compute_live_ration_eligible_counts = getattr(
+    db, "compute_live_ration_eligible_counts", None
 )
+if callable(_compute_live_ration_eligible_counts):
+    _computed_live_counts = _compute_live_ration_eligible_counts(df_herd)
+    if isinstance(_computed_live_counts, dict):
+        for category, count in _computed_live_counts.items():
+            live_eligible_counts[str(category)] = int(count or 0)
+else:
+    _live_herd = df_herd.copy() if df_herd is not None else pd.DataFrame()
+    if not _live_herd.empty and "category" in _live_herd.columns:
+        if "status" in _live_herd.columns:
+            _live_herd = _live_herd[
+                _live_herd["status"].fillna("").astype(str).str.strip().str.lower()
+                == "active/healthy"
+            ].copy()
+        if "birth_date" in _live_herd.columns:
+            _bdt = pd.to_datetime(_live_herd["birth_date"], errors="coerce")
+            _age_days = (pd.Timestamp.today().normalize() - _bdt).dt.days
+            _is_small = (
+                _live_herd["category"]
+                .fillna("")
+                .astype(str)
+                .str.contains("small", case=False, na=False)
+            )
+            _live_herd = _live_herd[~(_is_small & (_age_days <= 61))].copy()
+        _live_herd["_cat_norm"] = _live_herd["category"].apply(db.normalize_category)
+        _vc = _live_herd["_cat_norm"].value_counts()
+        for category in HERD_CATEGORIES:
+            live_eligible_counts[category] = int(_vc.get(category, 0))
 
-all_inv_items_list = (
-    sorted(df_inv["item_name"].dropna().astype(str).unique().tolist())
-    if not df_inv.empty and "item_name" in df_inv.columns
-    else DEFAULT_INGREDIENTS
-)
+ing_cost_lookup: Dict[str, float] = {}
+ing_group_lookup: Dict[str, str] = {}
+ing_id_lookup: Dict[str, int] = {}
 
-inv_items_list = (
-    sorted(active_inv["item_name"].dropna().astype(str).unique().tolist())
-    if not active_inv.empty
-    else DEFAULT_INGREDIENTS
-)
+if df_ingredients is not None and not df_ingredients.empty:
+    for _, ir in df_ingredients.iterrows():
+        iname = db.clean_item_name(ir.get("ingredient_name", ""))
+        if iname:
+            ing_cost_lookup[iname] = float(
+                pd.to_numeric(ir.get("unit_cost_egp", 0.0), errors="coerce") or 0.0
+            )
+            ing_group_lookup[iname] = str(ir.get("feeding_group", "") or "").strip()
+            raw_id = ir.get("ingredient_id")
+            if raw_id is not None:
+                try:
+                    ing_id_lookup[iname] = int(float(str(raw_id)))
+                except (TypeError, ValueError):
+                    pass
 
-cost_lookup = {}
-stock_lookup = {}
-reorder_lookup = {}
+stock_lookup: Dict[str, float] = {}
+cost_lookup = dict(ing_cost_lookup)
 if not df_inv.empty and "item_name" in df_inv.columns:
     for _, inv_row in df_inv.iterrows():
-        i_name = str(inv_row["item_name"]).strip()
-        cost_lookup[i_name] = float(
-            pd.to_numeric(inv_row.get("cost_per_kg", 0.0), errors="coerce") or 0.0
-        )
+        i_name = db.clean_item_name(inv_row["item_name"])
+        if not i_name:
+            continue
         stock_lookup[i_name] = float(
             pd.to_numeric(inv_row.get("quantity_kg", 0.0), errors="coerce") or 0.0
         )
-        reorder_lookup[i_name] = float(
-            pd.to_numeric(inv_row.get("reorder_level_kg", 0.0), errors="coerce") or 0.0
-        )
+        if i_name not in cost_lookup:
+            cost_lookup[i_name] = float(
+                pd.to_numeric(inv_row.get("cost_per_kg", 0.0), errors="coerce") or 0.0
+            )
 
-# Current Ingredient Cost Strip
-if cost_lookup:
-    cost_parts = [f"**{k}**: {v:,.2f}/kg" for k, v in sorted(cost_lookup.items())]
+inv_items_list = (
+    sorted(ing_cost_lookup.keys())
+    if ing_cost_lookup
+    else sorted(stock_lookup.keys()) or DEFAULT_INGREDIENTS
+)
+
+rough_master = [m for m in inv_items_list if is_rough_ingredient(m, ing_group_lookup)]
+dry_master = [m for m in inv_items_list if m not in rough_master]
+unit_price_map = build_unit_price_map(inv_items_list, ing_cost_lookup, cost_lookup)
+
+if ing_cost_lookup:
     st.markdown(
-        ("Current Ingredient Costs: " if not is_arabic else "تكلفة المكونات الحالية: ")
-        + " | ".join(cost_parts)
+        f"**{t('p5_master_ingredients_hdr')}** "
+        + " | ".join(
+            f"**{format_ingredient_label(k)}** [{t(ing_group_lookup.get(k, ''))}]: {v:,.3f}{t('p5_per_kg')}"
+            for k, v in sorted(ing_cost_lookup.items())
+        )
     )
 
 # ===================================================
-# 📊 TOP KPI STRIP
+# 🗂️ WORKSPACE TABS
 # ===================================================
-total_stock_kg = sum(stock_lookup.get(k, 0.0) for k in inv_items_list)
-total_stock_value = sum(
-    stock_lookup.get(k, 0.0) * cost_lookup.get(k, 0.0) for k in inv_items_list
-)
-low_stock_count = 0
-if not active_inv.empty and "reorder_level_kg" in active_inv.columns:
-    q_s = pd.to_numeric(active_inv["quantity_kg"], errors="coerce").fillna(0.0)
-    r_s = pd.to_numeric(active_inv["reorder_level_kg"], errors="coerce").fillna(0.0)
-    low_stock_count = int((q_s <= r_s).sum())
-
-k1, k2, k3, k4 = st.columns(4)
-k1.metric(
-    "Total Feed Stock (kg)" if not is_arabic else "إجمالي مخزون العلف (كجم)",
-    f"{total_stock_kg:,.1f}",
-)
-k2.metric(
-    "Total Inventory Value" if not is_arabic else "إجمالي قيمة المخزون",
-    f"{total_stock_value:,.2f}",
-)
-k3.metric(
-    "Active Feed Ingredients" if not is_arabic else "أصناف الأعلاف النشطة",
-    len(inv_items_list),
-)
-k4.metric(
-    "Low-Stock Alerts" if not is_arabic else "تنبيهات انخفاض المخزون",
-    low_stock_count,
-)
-
-st.markdown("---")
-
-# ===================================================
-# 🗂️ ALL 6 WORKSPACE TABS
-# ===================================================
-t_recv, t_with, t_dash, t_cat, t_rec, t_rep = st.tabs(
+t_rec, t_with, t_view, t_adv, t_proto = st.tabs(
     [
-        "📥 Supplier Receiving" if not is_arabic else "📥 استلام الموردين",
-        "📤 Category Withdrawal" if not is_arabic else "📤 صرف الفئات والوجبات",
-        "📊 Stock & Forecast Dashboard" if not is_arabic else "📊 المخزون والتوقعات",
-        (
-            "🏷️ Catalog & Item Management"
-            if not is_arabic
-            else "🏷️ إدارة الأصناف والكتالوج"
+        t("p5_tab_plans"),
+        t("p5_tab_withdrawals"),
+        t("p5_tab_summary"),
+        tr("💡 Ration Advisor & Price Sync", "💡 مستشار العلائق ومزامنة الأسعار"),
+        tr(
+            "🧪 Ration Prototype (30d + 3d Buffer)",
+            "🧪 نموذج العليقة التجريبي (30 يوم + 3 أيام احتياطي)",
         ),
-        (
-            "🧮 Monthly & Weight Recipes"
-            if not is_arabic
-            else "🧮 خلطات الشهور وأوزان التسمين"
-        ),
-        "🧾 Reports & Vouchers" if not is_arabic else "🧾 التقارير والسندات",
     ]
 )
 
 month_options = get_month_options()
-current_month_str = date.today().strftime("%Y-%m")
 default_month_idx = (
-    month_options.index(current_month_str) if current_month_str in month_options else 0
+    month_options.index("2026-12")
+    if "2026-12" in month_options
+    else (
+        month_options.index(date.today().strftime("%Y-%m"))
+        if date.today().strftime("%Y-%m") in month_options
+        else 0
+    )
 )
 
-# ---------------------------------------------------
-# TAB 1: SUPPLIER RECEIVING
-# ---------------------------------------------------
-with t_recv:
-    st.subheader(
-        "Inbound Supplier Receiving & Stock-In"
-        if not is_arabic
-        else "استلام واردات الموردين وإضافة الرصيد"
+# ===================================================
+# TAB 1: MONTHLY RATION PLANS (STANDARDIZED STEP 1 LAYOUT)
+# ===================================================
+with t_rec:
+    st.subheader(t("p5_plan_form_hdr"))
+    rc1, rc2, rc3, rc4 = st.columns(4)
+    with rc1:
+        sched_month_value = st.selectbox(
+            t("p5_sched_month"),
+            options=month_options,
+            index=default_month_idx,
+            key="p5_t1_sched_month",
+        )
+        sched_month: str = (
+            str(sched_month_value)
+            if sched_month_value is not None
+            else date.today().strftime("%Y-%m")
+        )
+    with rc2:
+        recipe_type = st.selectbox(
+            t("p5_recipe_type"),
+            options=RECIPE_TYPES,
+            format_func=t,
+            key="p5_t1_recipe_type",
+        )
+    with rc3:
+        category_val = st.selectbox(
+            t("p5_category"),
+            options=HERD_CATEGORIES,
+            format_func=t,
+            index=0 if recipe_type == "Fattening" else 1,
+            key="p5_t1_category",
+        )
+    with rc4:
+        weight_tier_val = st.selectbox(
+            t("p5_weight_tier"),
+            options=FATTENING_TIERS,
+            format_func=t,
+            index=(
+                3
+                if category_val == "Fattening"
+                else (1 if recipe_type == "Fattening" else 3)
+            ),
+            key="p5_t1_weight_tier",
+        )
+
+    # Auto-load saved plan for selected cohort
+    t1_cohort_key = f"{sched_month}_{category_val}_{weight_tier_val}"
+    t1_saved_plan: Optional[dict] = None
+    t1_saved_items_map: Dict[str, Tuple[str, float]] = {}
+
+    if df_plans is not None and not df_plans.empty:
+        matched_t1 = df_plans[
+            (df_plans["schedule_month"].astype(str) == str(sched_month))
+            & (
+                df_plans["category"].apply(db.normalize_category)
+                == db.normalize_category(category_val)
+            )
+            & (df_plans["weight_tier"].astype(str) == str(weight_tier_val))
+        ]
+        if not matched_t1.empty:
+            t1_saved_plan = matched_t1.iloc[0].to_dict()
+            t1_items_df = db.fetch_ration_plan_items(int(t1_saved_plan["plan_id"]))
+            if t1_items_df is not None and not t1_items_df.empty:
+                for _, it_r in t1_items_df.iterrows():
+                    it_name = db.clean_item_name(it_r.get("ingredient_name", ""))
+                    it_mode = str(it_r.get("allocation_mode") or "KG_PER_HEAD").strip()
+                    it_val = float(
+                        pd.to_numeric(it_r.get("allocation_val", 0.0), errors="coerce")
+                        or 0.0
+                    )
+                    if it_name:
+                        t1_saved_items_map[it_name] = (it_mode, it_val)
+
+    if t1_saved_plan is not None:
+        st.info(
+            tr(
+                f"Loaded saved plan #{int(t1_saved_plan['plan_id'])} ({len(t1_saved_items_map)} ingredient allocations) for {sched_month} | {category_val} | {weight_tier_val}.",
+                f"تم تحميل الخطة المحفوظة رقم #{int(t1_saved_plan['plan_id'])} ({len(t1_saved_items_map)} مكونات) لشهر {sched_month} | {t(category_val)} | {t(weight_tier_val)}.",
+            )
+        )
+
+    def_rough_val = (
+        float(t1_saved_plan.get("rough_food_kg_head", 0.0) or 0.0)
+        if t1_saved_plan is not None
+        else 1.200
     )
-    with st.form("supplier_receiving_form", clear_on_submit=True):
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            r_item = st.selectbox(
-                "Feed Ingredient:" if not is_arabic else "صنف العلف:",
-                options=inv_items_list,
-                format_func=localize_ingredient,
-            )
-            r_qty = st.number_input(
+    def_dry_val = (
+        float(t1_saved_plan.get("dry_food_kg_head", 0.0) or 0.0)
+        if t1_saved_plan is not None
+        else 0.500
+    )
+    def_notes_val = (
+        str(t1_saved_plan.get("notes") or "") if t1_saved_plan is not None else ""
+    )
+
+    t1_saved_rough_kg = {}
+    for r_name in rough_master:
+        if r_name in t1_saved_items_map:
+            s_mode, s_val = t1_saved_items_map[r_name]
+            t1_saved_rough_kg[r_name] = round(
                 (
-                    "Received Quantity (kg):"
-                    if not is_arabic
-                    else "الكمية المستلمة (كجم):"
+                    def_rough_val * (s_val / 100.0)
+                    if s_mode == "PCT_OF_ROUGH"
+                    else float(s_val)
                 ),
-                min_value=0.5,
-                step=50.0,
-                value=100.0,
+                4,
             )
-        with c2:
-            r_cost = st.number_input(
-                "Unit Cost / kg:" if not is_arabic else "تكلفة الكيلوجرام:",
-                min_value=0.0,
-                step=0.5,
-                value=float(cost_lookup.get(r_item, 0.0)),
+        else:
+            t1_saved_rough_kg[r_name] = 0.0
+
+    t1_saved_dry_kg = {
+        d_name: (
+            round(float(t1_saved_items_map[d_name][1]), 4)
+            if d_name in t1_saved_items_map
+            else 0.0
+        )
+        for d_name in dry_master
+    }
+    t1_dry_denom = def_dry_val if def_dry_val > 0 else sum(t1_saved_dry_kg.values())
+    n_d = max(1, len(dry_master))
+    even_p = round(100.0 / n_d, 2)
+    t1_saved_dry_pct = {
+        d_name: (
+            round((t1_saved_dry_kg[d_name] / t1_dry_denom) * 100.0, 2)
+            if t1_dry_denom > 0
+            else (even_p if idx_d < n_d - 1 else round(100.0 - even_p * (n_d - 1), 2))
+        )
+        for idx_d, d_name in enumerate(dry_master)
+    }
+
+    with st.form("save_monthly_ration_plan_form"):
+        plan_notes = st.text_input(
+            t("p5_notes"),
+            value=def_notes_val,
+            key=f"p5_t1_notes_{t1_cohort_key}",
+        )
+
+        st.markdown(
+            f"#### 🌾 {tr('Step 1: Split Daily Intake — Rough Food (kg/head/day) vs. Dry Food (% = 100%)', 'الخطوة 1: تقسيم الكمية اليومية — العلف الخشن (كجم/رأس/يوم) مقابل العلف المركز (% = 100%)')}"
+        )
+
+        t1_col_rough, t1_col_dry = st.columns(2)
+        t1_rough_inputs: Dict[str, float] = {}
+        t1_dry_pct_inputs: Dict[str, float] = {}
+
+        with t1_col_rough:
+            st.markdown(
+                f"**{tr('Rough Food Group (kg/head/day)', 'مجموعة العلف الخشن (كجم / رأس / يوم)')}**"
             )
-            r_date = st.date_input(
-                "Receiving Date:" if not is_arabic else "تاريخ الاستلام:",
-                value=date.today(),
-            )
-        with c3:
-            r_supplier = st.text_input(
-                "Supplier / Delivery Note:" if not is_arabic else "المورد / رقم الإذن:",
-                value="",
-            )
-            r_notes = st.text_input(
-                "Operational Notes:" if not is_arabic else "ملاحظات التشغيل:",
-                value="",
+            for r_name in rough_master:
+                rc_a, rc_b = st.columns([2, 2])
+                t1_rough_inputs[r_name] = float(
+                    rc_a.number_input(
+                        f"{format_ingredient_label(r_name)} (kg/head/day)",
+                        min_value=0.0,
+                        step=0.05,
+                        value=float(t1_saved_rough_kg.get(r_name, 0.0)),
+                        key=f"p5_t1_r_kg_{t1_cohort_key}_{r_name}",
+                    )
+                )
+                rc_b.caption(
+                    f"{tr('Unit Cost', 'السعر')}: {unit_price_map.get(r_name, 0.0):,.2f} EGP/kg"
+                )
+
+            t1_rough_total_kg = round(sum(t1_rough_inputs.values()), 4)
+            st.metric(
+                tr(
+                    "Total Rough Food (kg / head / day)",
+                    "إجمالي العلف الخشن (كجم / رأس / يوم)",
+                ),
+                f"{t1_rough_total_kg:,.3f} kg",
             )
 
-        submit_recv = st.form_submit_button(
-            "📥 Post Supplier Receipt" if not is_arabic else "📥 تسجيل استلام المورد",
-            type="primary",
-        )
-        if submit_recv:
-            try:
-                note_joined = f"[{current_user}] Supplier: {r_supplier.strip()} | {r_notes.strip()}".strip(
-                    " |"
+        with t1_col_dry:
+            st.markdown(
+                f"**{tr('Dry Food Group (% Share — Must Sum to 100%)', 'مجموعة العلف المركز (النسبة % — يجب أن تساوي 100%)')}**"
+            )
+            t1_dry_total_kg = float(
+                st.number_input(
+                    tr(
+                        "Total Dry Food Allowance (kg / head / day)",
+                        "إجمالي العلف المركز المقرر (كجم / رأس / يوم)",
+                    ),
+                    min_value=0.0,
+                    step=0.05,
+                    value=float(def_dry_val),
+                    key=f"p5_t1_dry_tot_{t1_cohort_key}",
                 )
-                db.log_warehouse_movement(
-                    item_name=r_item,
-                    quantity_shift=float(r_qty),
-                    unit_cost=float(r_cost),
-                    received_date=r_date.isoformat(),
-                    comments=note_joined,
+            )
+            for d_name in dry_master:
+                dc_a, dc_b = st.columns([2, 2])
+                t1_dry_pct_inputs[d_name] = float(
+                    dc_a.number_input(
+                        f"{format_ingredient_label(d_name)} (%)",
+                        min_value=0.0,
+                        max_value=100.0,
+                        step=1.0,
+                        value=float(t1_saved_dry_pct.get(d_name, 0.0)),
+                        key=f"p5_t1_d_pct_{t1_cohort_key}_{d_name}",
+                    )
                 )
+                lock_tag = (
+                    " 🔒" if db.normalize_ingredient_key(d_name) == "Barley" else ""
+                )
+                dc_b.caption(
+                    f"{tr('Unit Cost', 'السعر')}: {unit_price_map.get(d_name, 0.0):,.2f} EGP/kg{lock_tag}"
+                )
+
+            t1_dry_pct_sum = round(sum(t1_dry_pct_inputs.values()), 2)
+            st.metric(
+                tr(
+                    "Dry Food % Sum (Target = 100.00%)",
+                    "مجموع نسب العلف المركز (المطلوب = 100.00%)",
+                ),
+                f"{t1_dry_pct_sum:,.2f} %",
+            )
+            if abs(t1_dry_pct_sum - 100.0) > 0.05:
+                st.warning(
+                    tr(
+                        f"Dry Food ingredient percentages currently sum to {t1_dry_pct_sum:.2f}% (must equal 100.00% before saving).",
+                        f"مجموع نسب مكونات العلف المركز حالياً {t1_dry_pct_sum:.2f}% (يجب أن يساوي 100.00% قبل الحفظ).",
+                    )
+                )
+
+        if st.form_submit_button(t("p5_save_plan_btn"), type="primary"):
+            if t1_dry_total_kg > 0 and abs(t1_dry_pct_sum - 100.0) > 0.05:
+                st.error(
+                    tr(
+                        f"Dry Food percentages must equal 100.00% before saving (currently {t1_dry_pct_sum:.2f}%).",
+                        f"يجب أن يكون مجموع نسب العلف المركز 100.00% قبل الحفظ (الحالي {t1_dry_pct_sum:.2f}%).",
+                    )
+                )
+            else:
                 try:
-                    db.get_table_data.clear()
-                except Exception:
-                    pass
-                st.success(
-                    f"Recorded inbound receipt of {r_qty:,.2f} kg for {r_item}."
-                    if not is_arabic
-                    else f"تم تسجيل استلام {r_qty:,.2f} كجم من {r_item}."
+                    items_to_save = [
+                        (ing_id_lookup[r_name], "KG_PER_HEAD", round(float(r_kg), 4))
+                        for r_name, r_kg in t1_rough_inputs.items()
+                        if r_kg > 0 and r_name in ing_id_lookup
+                    ]
+                    for d_name, d_pct in t1_dry_pct_inputs.items():
+                        d_kg = round(float(t1_dry_total_kg) * (float(d_pct) / 100.0), 4)
+                        if d_kg > 0 and d_name in ing_id_lookup:
+                            items_to_save.append(
+                                (ing_id_lookup[d_name], "KG_PER_HEAD", d_kg)
+                            )
+
+                    db.save_monthly_ration_plan(
+                        schedule_month=sched_month,
+                        recipe_type=recipe_type,
+                        category=category_val,
+                        weight_tier=weight_tier_val,
+                        rough_food_kg_head=t1_rough_total_kg,
+                        dry_food_kg_head=t1_dry_total_kg,
+                        notes=plan_notes,
+                        items_to_save=items_to_save,
+                    )
+                    refresh_feed_cache_and_rerun()
+                except Exception as e:
+                    st.error(f"Database Error: {e}")
+
+    # Saved Plans Table
+    if df_plans is not None and not df_plans.empty:
+        st.markdown("---")
+        st.subheader(t("p5_saved_plans_hdr"))
+        disp_plans = df_plans.copy()
+        for col_nm in ("recipe_type", "category", "weight_tier"):
+            if col_nm in disp_plans.columns:
+                disp_plans[col_nm] = disp_plans[col_nm].apply(t)
+        disp_plans = disp_plans.rename(
+            columns={
+                "plan_id": t("p5_col_plan_id"),
+                "schedule_month": t("p5_col_month"),
+                "recipe_type": t("p5_col_recipe_type"),
+                "category": t("p5_col_category"),
+                "weight_tier": t("p5_col_weight_tier"),
+                "rough_food_kg_head": t("p5_col_rough_kg"),
+                "dry_food_kg_head": t("p5_col_dry_kg"),
+                "notes": t("p5_col_notes"),
+            }
+        )
+        st.dataframe(disp_plans, width="stretch", hide_index=True)
+
+# ===================================================
+# TAB 2: RATION WITHDRAWAL EXPANSION
+# ===================================================
+with t_with:
+    st.subheader(t("p5_withdraw_hdr"))
+    if df_plans is None or df_plans.empty:
+        st.info(t("p5_no_plans"))
+    else:
+        plan_labels = {
+            f"#{int(r['plan_id'])} | {r['schedule_month']} | {t(str(r['category']))} ({t(str(r['weight_tier']))})": r.to_dict()
+            for _, r in df_plans.iterrows()
+        }
+        sel_plan_lbl = st.selectbox(
+            t("p5_select_plan"), options=list(plan_labels.keys())
+        )
+        chosen_plan = plan_labels[sel_plan_lbl]
+        wc1, wc2, wc3 = st.columns(3)
+        with wc1:
+            heads_cnt = st.number_input(
+                t("p5_head_count"), min_value=1, step=1, value=20
+            )
+        with wc2:
+            days_cnt = st.number_input(
+                t("p5_days_covered"), min_value=1, step=1, value=1
+            )
+        with wc3:
+            w_dt = st.date_input(t("p5_withdrawal_date"), value=date.today())
+
+        items_df = db.fetch_ration_plan_items(int(chosen_plan["plan_id"]))
+        exp_df = db.expand_plan_withdrawal_kg(
+            chosen_plan, items_df, heads_cnt, days_cnt
+        )
+        if not exp_df.empty:
+            exp_df["Current Stock (kg)"] = exp_df["ingredient_name"].map(
+                lambda x: round(
+                    stock_lookup.get(
+                        normalize_ingredient_key("" if pd.isna(x) else str(x)),
+                        0.0,
+                    ),
+                    2,
                 )
-                st.rerun()
+            )
+            exp_df["Remaining Stock (kg)"] = (
+                exp_df["Current Stock (kg)"] - exp_df["total_withdrawal_kg"]
+            ).round(2)
+
+            disp_exp = exp_df.copy()
+            disp_exp["ingredient_name"] = disp_exp["ingredient_name"].apply(
+                format_ingredient_label
+            )
+            disp_exp["feeding_group"] = disp_exp["feeding_group"].apply(t)
+            disp_exp["allocation_mode"] = disp_exp["allocation_mode"].apply(t)
+            disp_exp = disp_exp.rename(
+                columns={
+                    "ingredient_id": t("p5_col_ing_id"),
+                    "ingredient_name": t("p5_col_ingredient"),
+                    "feeding_group": t("p5_col_group"),
+                    "allocation_mode": t("p5_col_mode"),
+                    "allocation_val": t("p5_col_val"),
+                    "kg_per_head_day": t("p5_col_kg_head_day"),
+                    "total_withdrawal_kg": t("p5_col_total_withdraw"),
+                    "Current Stock (kg)": t("p5_col_cur_stock"),
+                    "Remaining Stock (kg)": t("p5_col_rem_stock"),
+                }
+            )
+            st.dataframe(disp_exp, width="stretch", hide_index=True)
+
+            shortages = exp_df[exp_df["Remaining Stock (kg)"] < 0.0]
+            can_post = True
+            if not shortages.empty:
+                st.error(t("p5_insufficient_stock"))
+                can_post = st.checkbox(t("p5_confirm_shortage"), value=False)
+
+            if st.button(
+                t("p5_post_withdrawal_btn"), type="primary", disabled=not can_post
+            ):
+                try:
+                    for _, er in exp_df.iterrows():
+                        qty_out = float(er["total_withdrawal_kg"] or 0.0)
+                        ing_nm = str(er["ingredient_name"])
+                        if qty_out > 0:
+                            db.log_warehouse_movement(
+                                item_name=ing_nm,
+                                quantity_shift=-qty_out,
+                                unit_cost=cost_lookup.get(ing_nm, 0.0),
+                                received_date=w_dt.isoformat(),
+                                comments=f"[{current_user}] {sel_plan_lbl} ({heads_cnt}h x {days_cnt}d)",
+                            )
+                    refresh_feed_cache_and_rerun()
+                except Exception as e:
+                    st.error(f"Database Error: {e}")
+
+# ===================================================
+# TAB 3: DAILY RATION SUMMARY
+# ===================================================
+with t_view:
+    st.subheader(t("p5_summary_hdr"))
+    if df_ration_summary is not None and not df_ration_summary.empty:
+        disp_v = df_ration_summary.copy()
+        disp_v["recipe_type"] = disp_v["recipe_type"].apply(t)
+        disp_v["category"] = disp_v["category"].apply(t)
+        disp_v["weight_tier"] = disp_v["weight_tier"].apply(t)
+        plot_v = disp_v.copy()
+        disp_v = disp_v.rename(
+            columns={
+                "plan_id": t("p5_col_plan_id"),
+                "schedule_month": t("p5_col_month"),
+                "recipe_type": t("p5_col_recipe_type"),
+                "category": t("p5_col_category"),
+                "weight_tier": t("p5_col_weight_tier"),
+                "total_daily_kg_head": t("p5_col_total_daily_kg"),
+                "daily_cost_per_head_egp": t("p5_col_daily_cost_head"),
+                "blended_cost_per_kg_egp": t("p5_col_blended_cost_kg"),
+            }
+        )
+        st.dataframe(disp_v, width="stretch", hide_index=True)
+
+        fig = px.bar(
+            plot_v,
+            x="category",
+            y="total_daily_kg_head",
+            color="schedule_month",
+            barmode="group",
+            text_auto=True,
+            title=t("p5_chart_title"),
+            labels={
+                "category": t("p5_col_category"),
+                "total_daily_kg_head": t("p5_col_total_daily_kg"),
+                "schedule_month": t("p5_col_month"),
+            },
+        )
+        st.plotly_chart(fig, width="stretch")
+    else:
+        st.info(t("p5_no_summary"))
+
+# ===================================================
+# TAB 4: RATION ADVISOR & PRICE SYNC
+# ===================================================
+with t_adv:
+    st.subheader(
+        tr(
+            "💡 Ration Advisor & Actual Purchase Price Sync",
+            "💡 مستشار العلائق ومزامنة أسعار الشراء الفعلية",
+        )
+    )
+    lookback_map = {
+        tr(
+            "All Actual Purchases (Full History)",
+            "جميع المشتريات الفعلية (السجل الكامل)",
+        ): None,
+        tr("Last 180 Days", "آخر 180 يوماً"): 180,
+        tr("Last 90 Days", "آخر 90 يوماً"): 90,
+    }
+    adv_c1, adv_c2 = st.columns([3, 2])
+    with adv_c1:
+        sel_lookback_lbl = st.selectbox(
+            tr("Reference Purchase Window", "نطاق المشتريات المرجعي"),
+            options=list(lookback_map.keys()),
+            index=0,
+            key="p5_adv_lookback",
+        )
+    with adv_c2:
+        price_basis = st.selectbox(
+            tr("Price Sync Basis", "أساس تحديث السعر"),
+            options=["Weighted Average Price", "Latest Purchase Price"],
+            index=0,
+            format_func=lambda x: (
+                tr("Weighted Average Price", "المتوسط المرجح للسعر")
+                if x == "Weighted Average Price"
+                else tr("Latest Purchase Price", "أحدث سعر شراء")
+            ),
+            key="p5_adv_price_basis",
+        )
+
+    df_pur_sum, _ = db.build_actual_purchase_intelligence(
+        df_inv_logs=df_inv_logs,
+        df_tx=df_tx,
+        master_names=inv_items_list,
+        ing_cost_lookup=ing_cost_lookup,
+        stock_lookup=stock_lookup,
+        lookback_days=lookback_map[sel_lookback_lbl],
+    )
+
+    if df_pur_sum.empty:
+        st.info(
+            tr(
+                "No actual feed purchase receipts found in the selected window.",
+                "لا توجد فواتير شراء أعلاف فعلية في النطاق الزمني المحدد.",
+            )
+        )
+    else:
+        disp_pur = df_pur_sum.copy()
+        disp_pur["Ingredient"] = disp_pur["master_name"].apply(format_ingredient_label)
+        st.dataframe(
+            disp_pur[
+                [
+                    "Ingredient",
+                    "deliveries",
+                    "total_purchased_kg",
+                    "weighted_avg_price",
+                    "latest_price",
+                    "min_price",
+                    "max_price",
+                    "current_master_cost",
+                    "current_stock_kg",
+                    "purchase_mix_pct",
+                ]
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+
+        if st.button(
+            tr(
+                f"🔄 Sync Master Unit Costs ({price_basis})",
+                "🔄 مزامنة أسعار المكونات الأساسية",
+            ),
+            key="p5_sync_master_prices_btn",
+        ):
+            updated_cnt = 0
+            try:
+                for _, pr in df_pur_sum.iterrows():
+                    m_name = pr["master_name"]
+                    chosen_price = (
+                        pr["weighted_avg_price"]
+                        if price_basis == "Weighted Average Price"
+                        else pr["latest_price"]
+                    )
+                    if (
+                        chosen_price is None
+                        or pd.isna(chosen_price)
+                        or float(chosen_price) <= 0
+                    ):
+                        continue
+                    new_cost = round(float(chosen_price), 3)
+                    if m_name in ing_id_lookup:
+                        db.execute_custom_query(
+                            "UPDATE public.feed_ingredients SET unit_cost_egp = %s WHERE ingredient_id = %s;",
+                            (new_cost, ing_id_lookup[m_name]),
+                            is_select=False,
+                        )
+                        updated_cnt += 1
+                    db.execute_custom_query(
+                        "UPDATE public.inventory SET cost_per_kg = %s WHERE TRIM(item_name) = %s;",
+                        (new_cost, m_name),
+                        is_select=False,
+                    )
+                if updated_cnt > 0:
+                    refresh_feed_cache_and_rerun()
             except Exception as e:
                 st.error(f"Database Error: {e}")
 
-# ---------------------------------------------------
-# TAB 2: CATEGORY WITHDRAWAL (AUTO RATION + MANUAL)
-# ---------------------------------------------------
-with t_with:
+# ===================================================
+# TAB 5: ISOLATED PROTOTYPE MODULE
+# ===================================================
+with t_proto:
     st.subheader(
-        "Category Withdrawal & Daily Ration Deduction"
-        if not is_arabic
-        else "صرف الفئات وحساب الوجبة اليومية"
+        tr(
+            "🧪 Monthly Ration Prototype (2026-12 Pilot → 2027-01 Rollout)",
+            "🧪 النموذج التجريبي للعليقة الشهرية (تجربة 2026-12 ثم تعميم 2027-01)",
+        )
     )
-    wc1, wc2, wc3 = st.columns(3)
-    with wc1:
-        w_date = st.date_input(
-            "Withdrawal Date:" if not is_arabic else "تاريخ الصرف:",
-            value=date.today(),
+    total_proto_active = sum(live_eligible_counts.values())
+    st.markdown(
+        f"**{tr('Active/Healthy Ration-Eligible Baseline', 'أساس القطيع السليم المشمول بالعليقة')} ({total_proto_active} {tr('head', 'رأس')}):** "
+        + " | ".join(
+            f"**{t(cat)}**: {cnt}" for cat, cnt in live_eligible_counts.items()
         )
-    with wc2:
-        w_month = st.selectbox(
-            "Schedule Month:" if not is_arabic else "شهر الجدول:",
-            options=month_options,
-            index=default_month_idx,
-        )
-    with wc3:
-        w_mode = st.selectbox(
-            "Withdrawal Mode:" if not is_arabic else "طريقة الصرف:",
-            options=["Auto Daily Herd Ration", "Manual Ingredient Withdrawal"],
-            format_func=lambda x: (
-                (
-                    "صرف تلقائي حسب القطيع وجدول الشهر"
-                    if x == "Auto Daily Herd Ration"
-                    else "صرف يدوي لصنف محدد"
-                )
-                if is_arabic
-                else x
-            ),
-        )
+    )
 
-    if w_mode == "Auto Daily Herd Ration":
-        w_days = st.selectbox(
-            "Feeding Days:" if not is_arabic else "عدد الأيام:",
-            options=[1, 2, 3, 5, 7],
+    proto_month_opts = sorted(
+        set(month_options + ["2026-12", "2027-01", "2027-02", "2027-03"])
+    )
+    def_p_month_idx = (
+        proto_month_opts.index("2026-12") if "2026-12" in proto_month_opts else 0
+    )
+
+    pc1, pc2, pc3, pc4 = st.columns(4)
+    with pc1:
+        proto_month = st.selectbox(
+            tr("Prototype Schedule Month", "شهر الخطة التجريبي"),
+            options=proto_month_opts,
+            index=def_p_month_idx,
+            key="p5_proto_month",
+        )
+    with pc2:
+        proto_category = st.selectbox(
+            tr("Target Cohort Category", "فئة القطيع المستهدفة"),
+            options=HERD_CATEGORIES,
             index=0,
+            format_func=t,
+            key="p5_proto_category",
         )
-        selected_month = w_month or current_month_str
-        cohort_df, ing_demand_df = compute_active_cohort_demands(
-            selected_month, df_herd, df_weights, df_schedules, df_legacy_recipes
+    with pc3:
+        proto_recipe_type = st.selectbox(
+            tr("Recipe Type", "نوع الخلطة"),
+            options=RECIPE_TYPES,
+            index=0 if proto_category == "Fattening" else 1,
+            format_func=t,
+            key="p5_proto_recipe_type",
         )
-        if cohort_df.empty:
-            st.warning(
-                "No active animals found in herd registry."
-                if not is_arabic
-                else "لا توجد حيوانات نشطة في سجل القطيع."
-            )
-        else:
-            disp_c = cohort_df.copy()
-            if is_arabic:
-                disp_c["Category"] = disp_c["Category"].apply(localize_category)
-            st.dataframe(disp_c, width="stretch", hide_index=True)
-
-            if ing_demand_df.empty:
-                st.info(
-                    "Set ingredient mix percentages in 'Monthly & Weight Recipes' tab first."
-                    if not is_arabic
-                    else "يرجى تحديد نسب الخلطة في تبويب 'خلطات الشهور وأوزان التسمين' أولاً."
-                )
-            else:
-                calc_df = ing_demand_df.copy()
-                calc_df["Days"] = int(w_days)
-                calc_df["Total Issue (kg)"] = (
-                    calc_df["Daily Required (kg)"] * int(w_days)
-                ).round(2)
-                calc_df["Current Stock (kg)"] = calc_df["Ingredient"].map(
-                    lambda x: round(stock_lookup.get(x, 0.0), 2)
-                )
-                st.dataframe(calc_df, width="stretch", hide_index=True)
-
-                w_note = st.text_input(
-                    "Withdrawal Note:" if not is_arabic else "ملاحظة الصرف:",
-                    value=f"Daily ration ({w_month}, {w_days}d)",
-                )
-                if st.button(
-                    (
-                        "📤 Post Auto Ration Withdrawal"
-                        if not is_arabic
-                        else "📤 تأكيد صرف الوجبة التلقائية"
-                    ),
-                    type="primary",
-                ):
-                    try:
-                        for _, row in calc_df.iterrows():
-                            item_n = str(row["Ingredient"])
-                            qty_out = float(row["Total Issue (kg)"])
-                            if qty_out > 0:
-                                db.log_warehouse_movement(
-                                    item_name=item_n,
-                                    quantity_shift=-qty_out,
-                                    unit_cost=cost_lookup.get(item_n, 0.0),
-                                    received_date=w_date.isoformat(),
-                                    comments=f"[{current_user}] {w_note.strip()}",
-                                )
-                        try:
-                            db.get_table_data.clear()
-                        except Exception:
-                            pass
-                        st.success(
-                            "Posted auto ration withdrawal!"
-                            if not is_arabic
-                            else "تم تسجيل صرف الوجبة التلقائية بنجاح!"
-                        )
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Database Error: {e}")
-    else:
-        with st.form("manual_withdrawal_form", clear_on_submit=True):
-            mc1, mc2, mc3 = st.columns(3)
-            with mc1:
-                m_item = st.selectbox(
-                    "Ingredient:" if not is_arabic else "الصنف:",
-                    options=inv_items_list,
-                    format_func=localize_ingredient,
-                )
-            with mc2:
-                m_qty = st.number_input(
-                    "Quantity (kg):" if not is_arabic else "الكمية (كجم):",
-                    min_value=0.5,
-                    step=5.0,
-                    value=10.0,
-                )
-            with mc3:
-                m_cat = st.selectbox(
-                    "Herd Category:" if not is_arabic else "فئة القطيع:",
-                    options=HERD_CATEGORIES,
-                    format_func=localize_category,
-                )
-            m_note = st.text_input("Notes:" if not is_arabic else "ملاحظات:", value="")
-            if st.form_submit_button("📤 Post Manual Withdrawal", type="primary"):
-                try:
-                    db.log_warehouse_movement(
-                        item_name=m_item,
-                        quantity_shift=-float(m_qty),
-                        unit_cost=cost_lookup.get(m_item, 0.0),
-                        received_date=w_date.isoformat(),
-                        comments=f"[{current_user}] Cat: {m_cat} | {m_note.strip()}",
-                    )
-                    try:
-                        db.get_table_data.clear()
-                    except Exception:
-                        pass
-                    st.success("Withdrawal posted!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Database Error: {e}")
-
-# ---------------------------------------------------
-# TAB 3: STOCK & FORECAST DASHBOARD
-# ---------------------------------------------------
-with t_dash:
-    st.subheader(
-        "Stock Levels & 21-Day Consumption Forecast"
-        if not is_arabic
-        else "أرصدة المخزون وتوقعات الاستهلاك لمدة 21 يوماً"
-    )
-    f_month = st.selectbox(
-        "Forecast Schedule Month:" if not is_arabic else "شهر التوقعات:",
-        options=month_options,
-        index=default_month_idx,
-        key="dash_forecast_month",
-    )
-    f_month = f_month or current_month_str
-    _, f_ing_df = compute_active_cohort_demands(
-        f_month, df_herd, df_weights, df_schedules, df_legacy_recipes
-    )
-
-    if not active_inv.empty:
-        disp_inv = active_inv.copy()
-        if is_arabic and "item_name" in disp_inv.columns:
-            disp_inv["item_name"] = (
-                disp_inv["item_name"].astype(str).apply(localize_ingredient)
-            )
-        st.dataframe(disp_inv, width="stretch", hide_index=True)
-
-    if not f_ing_df.empty:
-        proj_df = f_ing_df.copy()
-        proj_df["21-Day Forecast (kg)"] = (proj_df["Daily Required (kg)"] * 21.0).round(
-            2
+    with pc4:
+        proto_tier = st.selectbox(
+            tr("Weight Tier", "فئة الوزن"),
+            options=FATTENING_TIERS,
+            index=3,
+            format_func=t,
+            key="p5_proto_tier",
         )
-        proj_df["Current Stock (kg)"] = proj_df["Ingredient"].map(
-            lambda x: round(stock_lookup.get(x, 0.0), 2)
-        )
-        proj_df["Reorder Level (kg)"] = proj_df["Ingredient"].map(
-            lambda x: round(reorder_lookup.get(x, 0.0), 2)
-        )
-        proj_df["Projected Balance After 21d (kg)"] = (
-            proj_df["Current Stock (kg)"] - proj_df["21-Day Forecast (kg)"]
-        ).round(2)
-        proj_df["Required Purchase (kg)"] = (
-            (proj_df["21-Day Forecast (kg)"] - proj_df["Current Stock (kg)"])
-            .clip(lower=0.0)
-            .round(2)
-        )
-        st.dataframe(proj_df, width="stretch", hide_index=True)
 
-        fig_f = px.bar(
-            proj_df,
-            x="Ingredient",
-            y=["Current Stock (kg)", "21-Day Forecast (kg)"],
-            barmode="group",
-            text_auto=True,
-            title=(
-                "Current Stock vs. 21-Day Forecast"
-                if not is_arabic
-                else "المخزون الحالي مقابل توقعات 21 يوماً"
-            ),
-        )
-        st.plotly_chart(fig_f, width="stretch")
+    cohort_key = f"{proto_month}_{proto_category}_{proto_tier}"
+    saved_plan_row: Optional[dict] = None
+    saved_ing_kg_map: Dict[str, float] = {}
 
-# ---------------------------------------------------
-# TAB 4: WAREHOUSE CATALOG & ITEM MANAGEMENT (4 SUB-TABS)
-# ---------------------------------------------------
-with t_cat:
-    st.subheader(
-        "Warehouse Catalog & Item Management"
-        if not is_arabic
-        else "إدارة كتالوج المخزن والأصناف"
-    )
-
-    sub_reg, sub_mod, sub_stat, sub_del = st.tabs(
-        [
-            "➕ Register" if not is_arabic else "➕ تسجيل صنف",
-            "✏️ Modify" if not is_arabic else "✏️ تعديل بيانات الصنف",
-            "⏸️ Status" if not is_arabic else "⏸️ حالة الصنف (نشط/متوقف)",
-            "🗑️ Delete" if not is_arabic else "🗑️ حذف صنف",
+    if df_plans is not None and not df_plans.empty:
+        matched_plans = df_plans[
+            (df_plans["schedule_month"].astype(str) == str(proto_month))
+            & (df_plans["category"].apply(db.normalize_category) == proto_category)
+            & (df_plans["weight_tier"].astype(str) == str(proto_tier))
         ]
-    )
+        if not matched_plans.empty:
+            saved_plan_row = matched_plans.iloc[0].to_dict()
+            saved_items_df = db.fetch_ration_plan_items(int(saved_plan_row["plan_id"]))
+            if saved_items_df is not None and not saved_items_df.empty:
+                for _, si in saved_items_df.iterrows():
+                    s_ing_name = db.clean_item_name(si.get("ingredient_name", ""))
+                    s_val = float(
+                        pd.to_numeric(si.get("allocation_val", 0.0), errors="coerce")
+                        or 0.0
+                    )
+                    if s_ing_name:
+                        saved_ing_kg_map[s_ing_name] = s_val
 
-    # Sub-tab 1: Register New Feed Ingredient
-    with sub_reg:
-        with st.form("catalog_register_form", clear_on_submit=True):
-            rc_c1, rc_c2, rc_c3 = st.columns(3)
-            with rc_c1:
-                reg_name = st.text_input(
-                    "Ingredient Name:" if not is_arabic else "اسم الصنف:"
-                ).strip()
-            with rc_c2:
-                reg_cost = st.number_input(
-                    "Unit Cost / kg:" if not is_arabic else "تكلفة الكيلو:",
-                    min_value=0.0,
-                    step=0.5,
-                    value=15.0,
-                )
-            with rc_c3:
-                reg_reorder = st.number_input(
-                    "Reorder Level (kg):" if not is_arabic else "حد إعادة الطلب (كجم):",
-                    min_value=0.0,
-                    step=50.0,
-                    value=200.0,
-                )
-
-            if st.form_submit_button(
-                "Register" if not is_arabic else "تسجيل", type="primary"
-            ):
-                if not reg_name:
-                    st.error(
-                        "Please enter an ingredient name."
-                        if not is_arabic
-                        else "يرجى إدخال اسم الصنف."
-                    )
-                elif reg_name in all_inv_items_list:
-                    st.warning(
-                        f"'{reg_name}' already exists in the catalog. Use the 'Modify' sub-tab to update its cost or reorder level."
-                        if not is_arabic
-                        else f"الصنف '{reg_name}' موجود بالفعل. استخدم تبويب 'تعديل بيانات الصنف' لتحديث السعر أو حد الطلب."
-                    )
-                else:
-                    try:
-                        db.adjust_inventory_stock_advanced(
-                            reg_name, 0.0, float(reg_cost)
-                        )
-                        db.execute_custom_query(
-                            "UPDATE public.inventory SET reorder_level_kg = %s, is_active = 1 WHERE item_name = %s;",
-                            (float(reg_reorder), reg_name),
-                            is_select=False,
-                        )
-                        try:
-                            db.get_table_data.clear()
-                        except Exception:
-                            pass
-                        st.success(
-                            f"Registered ingredient '{reg_name}'."
-                            if not is_arabic
-                            else f"تم تسجيل الصنف '{reg_name}' بنجاح."
-                        )
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Database Error: {e}")
-
-    # Sub-tab 2: Modify Existing Ingredient Parameters
-    with sub_mod:
-        if not all_inv_items_list:
-            st.info("No catalog items available to modify.")
-        else:
-            mod_target = st.selectbox(
-                (
-                    "Select Ingredient to Modify:"
-                    if not is_arabic
-                    else "اختر الصنف للتعديل:"
-                ),
-                options=all_inv_items_list,
-                format_func=localize_ingredient,
-                key="mod_item_select",
-            )
-            with st.form("catalog_modify_form"):
-                mc_c1, mc_c2, mc_c3 = st.columns(3)
-                with mc_c1:
-                    mod_new_name = st.text_input(
-                        "Ingredient Name:" if not is_arabic else "اسم الصنف:",
-                        value=mod_target,
-                    ).strip()
-                with mc_c2:
-                    mod_cost = st.number_input(
-                        "Unit Cost / kg:" if not is_arabic else "تكلفة الكيلو:",
-                        min_value=0.0,
-                        step=0.5,
-                        value=float(cost_lookup.get(mod_target, 0.0)),
-                    )
-                with mc_c3:
-                    mod_reorder = st.number_input(
-                        (
-                            "Reorder Level (kg):"
-                            if not is_arabic
-                            else "حد إعادة الطلب (كجم):"
-                        ),
-                        min_value=0.0,
-                        step=50.0,
-                        value=float(reorder_lookup.get(mod_target, 200.0)),
-                    )
-
-                if st.form_submit_button(
-                    "💾 Save Modification" if not is_arabic else "💾 حفظ التعديل",
-                    type="primary",
-                ):
-                    if not mod_new_name:
-                        st.error("Ingredient name cannot be empty.")
-                    else:
-                        try:
-                            db.execute_custom_query(
-                                """
-                                UPDATE public.inventory
-                                SET item_name = %s, cost_per_kg = %s, reorder_level_kg = %s
-                                WHERE item_name = %s;
-                                """,
-                                (
-                                    mod_new_name,
-                                    float(mod_cost),
-                                    float(mod_reorder),
-                                    mod_target,
-                                ),
-                                is_select=False,
-                            )
-                            if mod_new_name != mod_target:
-                                db.execute_custom_query(
-                                    "UPDATE public.inventory_logs SET item_name = %s WHERE item_name = %s;",
-                                    (mod_new_name, mod_target),
-                                    is_select=False,
-                                )
-                            try:
-                                db.get_table_data.clear()
-                            except Exception:
-                                pass
-                            st.success(
-                                f"Updated '{mod_new_name}' successfully."
-                                if not is_arabic
-                                else f"تم تحديث بيانات '{mod_new_name}' بنجاح."
-                            )
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"Database Error: {e}")
-
-    # Sub-tab 3: Activate / Deactivate Item Status
-    with sub_stat:
-        if not all_inv_items_list:
-            st.info("No catalog items available.")
-        else:
-            stat_target = st.selectbox(
-                "Select Ingredient:" if not is_arabic else "اختر الصنف:",
-                options=all_inv_items_list,
-                format_func=localize_ingredient,
-                key="stat_item_select",
-            )
-            current_active_val = 1
-            if (
-                not df_inv.empty
-                and "item_name" in df_inv.columns
-                and "is_active" in df_inv.columns
-            ):
-                matched_rows = df_inv[df_inv["item_name"] == stat_target]
-                if not matched_rows.empty:
-                    current_active_val = int(matched_rows.iloc[0]["is_active"])
-
-            new_status_choice = st.selectbox(
-                "Catalog Status:" if not is_arabic else "حالة الصنف:",
-                options=[1, 0],
-                index=0 if current_active_val == 1 else 1,
-                format_func=lambda v: (
-                    ("Active (1)" if v == 1 else "Inactive / Suspended (0)")
-                    if not is_arabic
-                    else ("نشط (1)" if v == 1 else "متوقف (0)")
-                ),
-            )
-            if st.button(
-                "🔄 Update Item Status" if not is_arabic else "🔄 تحديث حالة الصنف",
-                type="primary",
-            ):
-                try:
-                    db.execute_custom_query(
-                        "UPDATE public.inventory SET is_active = %s WHERE item_name = %s;",
-                        (int(new_status_choice), stat_target),
-                        is_select=False,
-                    )
-                    try:
-                        db.get_table_data.clear()
-                    except Exception:
-                        pass
-                    st.success(
-                        f"Status updated for '{stat_target}'."
-                        if not is_arabic
-                        else f"تم تحديث حالة '{stat_target}'."
-                    )
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Database Error: {e}")
-
-    # Sub-tab 4: Delete Catalog Item
-    with sub_del:
-        if not all_inv_items_list:
-            st.info("No catalog items available to delete.")
-        else:
-            del_target = st.selectbox(
-                (
-                    "Select Ingredient to Delete:"
-                    if not is_arabic
-                    else "اختر الصنف للحذف:"
-                ),
-                options=all_inv_items_list,
-                format_func=localize_ingredient,
-                key="del_item_select",
-            )
-            confirm_del = st.checkbox(
-                (
-                    f"Confirm permanent deletion of '{del_target}' from inventory catalog."
-                    if not is_arabic
-                    else f"أؤكد الحذف النهائي للصنف '{del_target}' من كتالوج المخزون."
-                ),
-                key="confirm_del_catalog",
-            )
-            if st.button(
-                "🗑️ Delete Item" if not is_arabic else "🗑️ حذف الصنف",
-                disabled=not confirm_del,
-            ):
-                try:
-                    db.execute_custom_query(
-                        "DELETE FROM public.inventory WHERE item_name = %s;",
-                        (del_target,),
-                        is_select=False,
-                    )
-                    try:
-                        db.get_table_data.clear()
-                    except Exception:
-                        pass
-                    st.success(
-                        f"Deleted '{del_target}' from inventory catalog."
-                        if not is_arabic
-                        else f"تم حذف '{del_target}' من كتالوج المخزون."
-                    )
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Database Error: {e}")
+    default_cat_heads = max(1, live_eligible_counts.get(proto_category, 1))
+    hc1, hc2, hc3, hc4 = st.columns(4)
+    with hc1:
+        proto_heads = st.number_input(
+            tr("Active Headcount Used (Live)", "عدد الرؤوس النشطة المعتمد (حي)"),
+            min_value=1,
+            step=1,
+            value=default_cat_heads,
+            key=f"p5_proto_heads_{cohort_key}",
+        )
+    with hc2:
+        proto_cover_days = st.number_input(
+            tr("Coverage Horizon (Days)", "فترة التغطية (أيام)"),
+            min_value=1,
+            max_value=60,
+            step=1,
+            value=30,
+            key="p5_proto_cover_days",
+        )
+    with hc3:
+        proto_buffer_days = st.number_input(
+            tr("Pre-Stockout Buffer (Days)", "احتياطي قبل النفاد (أيام)"),
+            min_value=0,
+            max_value=14,
+            step=1,
+            value=3,
+            key="p5_proto_buffer_days",
+        )
+    with hc4:
+        default_note_val = (
+            str(saved_plan_row.get("notes") or "")
+            if saved_plan_row is not None
+            else f"{proto_month} | live: {proto_heads}h | {proto_cover_days}d+{proto_buffer_days}d buffer"
+        )
+        proto_notes = st.text_input(
+            tr("Prototype Plan Notes", "ملاحظات الخطة التجريبية"),
+            value=default_note_val,
+            key=f"p5_proto_notes_{cohort_key}",
+        )
 
     st.markdown("---")
-    st.subheader(
-        "Full Warehouse Catalog Table" if not is_arabic else "جدول أصناف المخزون الكامل"
+    st.markdown(
+        f"#### 🌾 {tr('Step 1: Split Daily Intake — Rough Food (kg/head/day) vs. Dry Food (% = 100%)', 'الخطوة 1: تقسيم الكمية اليومية — العلف الخشن (كجم/رأس/يوم) مقابل العلف المركز (% = 100%)')}"
     )
-    if not df_inv.empty:
-        disp_cat_df = df_inv.copy()
-        if is_arabic and "item_name" in disp_cat_df.columns:
-            disp_cat_df["item_name"] = (
-                disp_cat_df["item_name"].astype(str).apply(localize_ingredient)
+
+    col_rough, col_dry = st.columns(2)
+    proto_rows = []
+
+    with col_rough:
+        st.markdown(
+            f"**{tr('Rough Food Group (kg/head/day)', 'مجموعة العلف الخشن (كجم / رأس / يوم)')}**"
+        )
+        rough_kg_inputs = {}
+        for r_name in rough_master:
+            rc_a, rc_b = st.columns([2, 2])
+            rough_kg_inputs[r_name] = float(
+                rc_a.number_input(
+                    f"{format_ingredient_label(r_name)} (kg/head/day)",
+                    min_value=0.0,
+                    step=0.05,
+                    value=round(float(saved_ing_kg_map.get(r_name, 0.0)), 3),
+                    key=f"p5_proto_r_kg_{cohort_key}_{r_name}",
+                )
             )
-        st.dataframe(disp_cat_df, width="stretch", hide_index=True)
+            rc_b.caption(
+                f"{tr('Unit Cost', 'السعر')}: {unit_price_map.get(r_name, 0.0):,.2f} EGP/kg"
+            )
 
-# ---------------------------------------------------
-# TAB 5: MONTHLY & WEIGHT-TIER RECIPES
-# ---------------------------------------------------
-with t_rec:
-    st.subheader(
-        "Monthly Feed Schedule & Fattening Weight-Tier Builder"
-        if not is_arabic
-        else "إعداد خلطات التغذية الشهرية وشرائح أوزان التسمين"
-    )
-    rc1, rc2, rc3 = st.columns(3)
-    with rc1:
-        sched_month = st.selectbox(
-            "Schedule Month (YYYY-MM):" if not is_arabic else "شهر الجدول:",
-            options=month_options,
-            index=default_month_idx,
-            key="sched_month_t5",
-        )
-    with rc2:
-        sched_cat = st.selectbox(
-            "Herd Category:" if not is_arabic else "فئة القطيع:",
-            options=HERD_CATEGORIES,
-            format_func=localize_category,
-            key="sched_cat_t5",
-        )
-    with rc3:
-        tier_choices = FATTENING_TIERS if sched_cat == "Fattening" else ["All"]
-        sched_tier = st.selectbox(
-            "Weight Bracket:" if not is_arabic else "شريحة الوزن:",
-            options=tier_choices,
-            key="sched_tier_t5",
-        )
-
-    existing_sched = pd.DataFrame()
-    if df_schedules is not None and not df_schedules.empty:
-        existing_sched = df_schedules[
-            (df_schedules["effective_month"] == sched_month)
-            & (df_schedules["category"] == sched_cat)
-            & (df_schedules["weight_tier"] == sched_tier)
-        ]
-
-    is_month_locked = (
-        bool(existing_sched.iloc[0]["is_locked"]) if not existing_sched.empty else False
-    )
-    prefill_daily = (
-        float(existing_sched.iloc[0]["daily_ration_kg"])
-        if not existing_sched.empty
-        else (1.8 if sched_cat == "Fattening" else 1.2)
-    )
-    prefill_breakdown = (
-        parse_breakdown(existing_sched.iloc[0]["recipe_breakdown"])
-        if not existing_sched.empty
-        else {}
-    )
-
-    if is_month_locked:
-        st.warning(
-            f"🔒 Period {sched_month} ({sched_cat} - {sched_tier}) is LOCKED for historical reporting integrity."
-            if not is_arabic
-            else f"🔒 فترة {sched_month} ({localize_category(sched_cat)} - {sched_tier}) مقفلة."
-        )
-
-    with st.form("monthly_recipe_form_t5"):
-        daily_kg_input = st.number_input(
-            (
-                "Daily Ration per Head (kg/day):"
-                if not is_arabic
-                else "الوجبة اليومية للرأس (كجم/يوم):"
+        proto_rough_total_kg = round(sum(rough_kg_inputs.values()), 4)
+        st.metric(
+            tr(
+                "Total Rough Food (kg / head / day)",
+                "إجمالي العلف الخشن (كجم / رأس / يوم)",
             ),
-            min_value=0.1,
-            max_value=10.0,
-            step=0.1,
-            value=prefill_daily,
-            disabled=is_month_locked,
+            f"{proto_rough_total_kg:,.3f} kg",
         )
-        pct_inputs = {}
-        ing_cols = st.columns(4)
-        for idx, ing_name in enumerate(inv_items_list):
-            with ing_cols[idx % 4]:
-                pct_inputs[ing_name] = st.number_input(
-                    f"{localize_ingredient(ing_name)} (%)",
+        for r_name, r_kg in rough_kg_inputs.items():
+            kg_hd = round(r_kg, 4)
+            proto_rows.append(
+                {
+                    "ingredient_name": r_name,
+                    "feeding_group": "Rough Food",
+                    "input_val": kg_hd,
+                    "db_allocation_mode": "KG_PER_HEAD" if kg_hd > 0 else "NONE",
+                    "db_allocation_val": kg_hd,
+                    "kg_per_head_day": kg_hd,
+                    "unit_cost_egp": unit_price_map.get(r_name, 0.0),
+                }
+            )
+
+    with col_dry:
+        st.markdown(
+            f"**{tr('Dry Food Group (% Share — Must Sum to 100%)', 'مجموعة العلف المركز (النسبة % — يجب أن تساوي 100%)')}**"
+        )
+        saved_dry_sum = sum(saved_ing_kg_map.get(d_name, 0.0) for d_name in dry_master)
+        default_dry_tot = (
+            round(float(saved_dry_sum), 3)
+            if saved_dry_sum > 0
+            else round(
+                (
+                    float(saved_plan_row.get("dry_food_kg_head", 0.0))
+                    if saved_plan_row
+                    else 0.0
+                ),
+                3,
+            )
+        )
+        proto_dry_total_kg = st.number_input(
+            tr(
+                "Total Dry Food Allowance (kg / head / day)",
+                "إجمالي العلف المركز المقرر (كجم / رأس / يوم)",
+            ),
+            min_value=0.0,
+            step=0.05,
+            value=default_dry_tot,
+            key=f"p5_proto_dry_tot_kg_{cohort_key}",
+        )
+
+        n_dry = max(1, len(dry_master))
+        even_pct = round(100.0 / n_dry, 2)
+        default_dry_pcts = (
+            {
+                d_name: round(
+                    (saved_ing_kg_map.get(d_name, 0.0) / saved_dry_sum) * 100.0, 2
+                )
+                for d_name in dry_master
+            }
+            if saved_dry_sum > 0
+            else {
+                d_name: (
+                    even_pct
+                    if idx_d < n_dry - 1
+                    else round(100.0 - even_pct * (n_dry - 1), 2)
+                )
+                for idx_d, d_name in enumerate(dry_master)
+            }
+        )
+        if saved_dry_sum > 0:
+            pct_diff = round(100.0 - sum(default_dry_pcts.values()), 2)
+            if abs(pct_diff) > 0:
+                top_d = max(
+                    default_dry_pcts, key=lambda k: default_dry_pcts.get(k, 0.0)
+                )
+                default_dry_pcts[top_d] = round(default_dry_pcts[top_d] + pct_diff, 2)
+
+        dry_pct_inputs = {}
+        for d_name in dry_master:
+            dc_a, dc_b = st.columns([2, 2])
+            dry_pct_inputs[d_name] = float(
+                dc_a.number_input(
+                    f"{format_ingredient_label(d_name)} (%)",
                     min_value=0.0,
                     max_value=100.0,
                     step=1.0,
-                    value=float(prefill_breakdown.get(ing_name, 0.0)),
-                    disabled=is_month_locked,
-                    key=f"pct5_{sched_month}_{sched_cat}_{sched_tier}_{ing_name}",
+                    value=float(default_dry_pcts[d_name]),
+                    key=f"p5_proto_d_pct_{cohort_key}_{d_name}",
                 )
-
-        total_pct = round(sum(pct_inputs.values()), 2)
-        mix_cost_per_kg = sum(
-            (pct / 100.0) * cost_lookup.get(ing_n, 0.0)
-            for ing_n, pct in pct_inputs.items()
-        )
-        sm1, sm2, sm3 = st.columns(3)
-        sm1.metric("Total Mix %", f"{total_pct:.2f}%")
-        sm2.metric("Mix Cost / kg", f"{mix_cost_per_kg:,.2f}")
-        sm3.metric(
-            "Daily Cost / Head", f"{mix_cost_per_kg * float(daily_kg_input):,.2f}"
-        )
-
-        if st.form_submit_button(
-            "💾 Save Monthly Recipe", type="primary", disabled=is_month_locked
-        ):
-            if abs(total_pct - 100.0) > 0.01:
-                st.error(f"Percentages sum to {total_pct:.2f}%, must equal 100.00%.")
-            else:
-                breakdown_text = serialize_breakdown(pct_inputs)
-                try:
-                    db.execute_custom_query(
-                        """
-                        INSERT INTO public.monthly_feed_schedules (
-                            effective_month, category, weight_tier,
-                            daily_ration_kg, calculated_mix_cost_per_kg,
-                            recipe_breakdown, is_locked, updated_by, updated_at
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, FALSE, %s, NOW())
-                        ON CONFLICT (effective_month, category, weight_tier)
-                        DO UPDATE SET
-                            daily_ration_kg = EXCLUDED.daily_ration_kg,
-                            calculated_mix_cost_per_kg = EXCLUDED.calculated_mix_cost_per_kg,
-                            recipe_breakdown = EXCLUDED.recipe_breakdown,
-                            updated_by = EXCLUDED.updated_by,
-                            updated_at = NOW();
-                        """,
-                        (
-                            sched_month,
-                            sched_cat,
-                            sched_tier,
-                            float(daily_kg_input),
-                            float(round(mix_cost_per_kg, 4)),
-                            breakdown_text,
-                            current_user,
-                        ),
-                        is_select=False,
-                    )
-                    legacy_target = (
-                        "Fattening" if sched_cat == "Fattening" else "General Herd"
-                    )
-                    db.save_feed_recipe_advanced(
-                        legacy_target, breakdown_text, round(mix_cost_per_kg, 4)
-                    )
-                    st.success("Monthly recipe schedule saved!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Database Error: {e}")
-
-    if not existing_sched.empty:
-        lock_lbl = (
-            "🔓 Unlock Month Period" if is_month_locked else "🔒 Lock Month Period"
-        )
-        if st.button(lock_lbl):
-            db.execute_custom_query(
-                """
-                UPDATE public.monthly_feed_schedules
-                SET is_locked = %s, updated_by = %s, updated_at = NOW()
-                WHERE effective_month = %s AND category = %s AND weight_tier = %s;
-                """,
-                (not is_month_locked, current_user, sched_month, sched_cat, sched_tier),
-                is_select=False,
             )
-            st.rerun()
+            lock_tag = " 🔒" if db.normalize_ingredient_key(d_name) == "Barley" else ""
+            dc_b.caption(
+                f"{tr('Unit Cost', 'السعر')}: {unit_price_map.get(d_name, 0.0):,.2f} EGP/kg{lock_tag}"
+            )
 
-    if df_schedules is not None and not df_schedules.empty:
-        st.dataframe(df_schedules, width="stretch", hide_index=True)
-
-# ---------------------------------------------------
-# TAB 6: REPORTS & VOUCHERS
-# ---------------------------------------------------
-with t_rep:
-    st.subheader(
-        "Printable Operation Vouchers & Movement Audit Export"
-        if not is_arabic
-        else "سندات التشغيل القابلة للطباعة وتصدير سجل الحركة"
-    )
-    sub_vouch, sub_audit = st.tabs(
-        [
-            "🧾 Printable Vouchers" if not is_arabic else "🧾 سندات الصرف والاستلام",
-            (
-                "📑 Movement Audit & Export"
-                if not is_arabic
-                else "📑 مراجعة الحركة والتصدير CSV"
+        dry_pct_sum = round(sum(dry_pct_inputs.values()), 2)
+        st.metric(
+            tr(
+                "Dry Food % Sum (Target = 100.00%)",
+                "مجموع نسب العلف المركز (المطلوب = 100.00%)",
             ),
-        ]
+            f"{dry_pct_sum:,.2f} %",
+        )
+        if abs(dry_pct_sum - 100.0) > 0.05:
+            st.warning(
+                tr(
+                    f"Dry Food ingredient percentages currently sum to {dry_pct_sum:.2f}% (must equal 100.00% before saving).",
+                    f"مجموع نسب مكونات العلف المركز حالياً {dry_pct_sum:.2f}% (يجب أن يساوي 100.00% قبل الحفظ).",
+                )
+            )
+
+        for d_name, d_pct in dry_pct_inputs.items():
+            pct_clean = round(d_pct, 4)
+            kg_hd = round(float(proto_dry_total_kg) * (pct_clean / 100.0), 4)
+            proto_rows.append(
+                {
+                    "ingredient_name": d_name,
+                    "feeding_group": "Dry Food",
+                    "input_val": pct_clean,
+                    "db_allocation_mode": "KG_PER_HEAD" if kg_hd > 0 else "NONE",
+                    "db_allocation_val": kg_hd,
+                    "kg_per_head_day": kg_hd,
+                    "unit_cost_egp": unit_price_map.get(d_name, 0.0),
+                }
+            )
+
+    df_proto = pd.DataFrame(proto_rows)
+    df_proto["daily_head_cost_egp"] = (
+        df_proto["kg_per_head_day"] * df_proto["unit_cost_egp"]
+    ).round(3)
+    df_proto["daily_cohort_kg"] = (df_proto["kg_per_head_day"] * proto_heads).round(2)
+    df_proto["need_30d_kg"] = (df_proto["daily_cohort_kg"] * proto_cover_days).round(2)
+    df_proto["buffer_3d_kg"] = (df_proto["daily_cohort_kg"] * proto_buffer_days).round(
+        2
+    )
+    df_proto["current_stock_kg"] = df_proto["ingredient_name"].map(
+        lambda x: (
+            round(float(stock_lookup.get(str(x).strip(), 0.0)), 2)
+            if pd.notna(x)
+            else 0.0
+        )
+    )
+    df_proto["suggested_order_kg"] = (
+        (
+            df_proto["need_30d_kg"]
+            + df_proto["buffer_3d_kg"]
+            - df_proto["current_stock_kg"]
+        )
+        .clip(lower=0.0)
+        .round(2)
+    )
+    df_proto["est_order_cost_egp"] = (
+        df_proto["suggested_order_kg"] * df_proto["unit_cost_egp"]
+    ).round(2)
+    df_proto["days_of_cover"] = df_proto.apply(
+        lambda r: (
+            round(r["current_stock_kg"] / r["daily_cohort_kg"], 1)
+            if r["daily_cohort_kg"] > 0
+            else None
+        ),
+        axis=1,
+    )
+    df_proto["reorder_alert"] = df_proto.apply(
+        lambda r: (
+            tr("🚨 ORDER NOW (<=3d Cover)", "🚨 اطلب فوراً (<= 3 أيام)")
+            if r["daily_cohort_kg"] > 0
+            and (r["days_of_cover"] or 0.0) <= float(proto_buffer_days)
+            else (
+                tr("✅ OK", "✅ كافٍ")
+                if r["daily_cohort_kg"] > 0
+                else tr("— Not Used", "— غير مستخدم")
+            )
+        ),
+        axis=1,
     )
 
-    with sub_vouch:
-        if isinstance(df_logs, pd.DataFrame) and not df_logs.empty:
-            voucher_choices = []
-            voucher_map = {}
-            for _, l_row in df_logs.iterrows():
-                tx_id = l_row.get("id", "")
-                tx_item = l_row.get("item_name", "")
-                tx_qty = l_row.get("quantity_change", 0.0)
-                tx_date = l_row.get("received_date", "")
-                label_str = (
-                    f"ID: {tx_id} | {tx_item} | Shift: {tx_qty}kg | Date: {tx_date}"
+    st.markdown("---")
+    tot_daily_kg = float(df_proto["kg_per_head_day"].sum())
+    pm1, pm2, pm3, pm4, pm5 = st.columns(5)
+    pm1.metric(
+        tr("Daily Intake / Head", "الكمية اليومية / رأس"), f"{tot_daily_kg:,.3f} kg"
+    )
+    pm2.metric(
+        tr("Daily Cost / Head", "التكلفة اليومية / رأس"),
+        f"{df_proto['daily_head_cost_egp'].sum():,.2f} EGP",
+    )
+    pm3.metric(
+        tr(
+            f"{proto_cover_days}d Need + {proto_buffer_days}d Buffer",
+            f"احتياج {proto_cover_days} يوم + {proto_buffer_days} احتياطي",
+        ),
+        f"{(df_proto['need_30d_kg'].sum() + df_proto['buffer_3d_kg'].sum()):,.1f} kg",
+    )
+    pm4.metric(
+        tr("Net Suggested Order", "صافي كمية الطلب المقترحة"),
+        f"{df_proto['suggested_order_kg'].sum():,.1f} kg",
+    )
+    pm5.metric(
+        tr("Est. Order Budget", "التكلفة التقديرية للطلب"),
+        f"{df_proto['est_order_cost_egp'].sum():,.2f} EGP",
+    )
+
+    disp_proto = df_proto.copy()
+    disp_proto["Ingredient"] = disp_proto["ingredient_name"].apply(
+        format_ingredient_label
+    )
+    disp_proto["Group"] = disp_proto["feeding_group"].apply(t)
+    st.dataframe(
+        disp_proto[
+            [
+                "Ingredient",
+                "Group",
+                "input_val",
+                "kg_per_head_day",
+                "unit_cost_egp",
+                "daily_cohort_kg",
+                "need_30d_kg",
+                "buffer_3d_kg",
+                "current_stock_kg",
+                "suggested_order_kg",
+                "est_order_cost_egp",
+                "days_of_cover",
+                "reorder_alert",
+            ]
+        ],
+        width="stretch",
+        hide_index=True,
+    )
+
+    if st.button(
+        tr(
+            f"💾 Save Prototype Plan ({proto_month} | {proto_category} | {proto_tier})",
+            f"💾 حفظ الخطة التجريبية ({proto_month} | {t(proto_category)} | {t(proto_tier)})",
+        ),
+        type="primary",
+        key="p5_proto_save_btn",
+    ):
+        if abs(dry_pct_sum - 100.0) > 0.05:
+            st.error(
+                tr(
+                    f"Dry Food percentages must equal 100.00% before saving (currently {dry_pct_sum:.2f}%).",
+                    f"يجب أن يكون مجموع نسب العلف المركز 100.00% قبل الحفظ (الحالي {dry_pct_sum:.2f}%).",
                 )
-                voucher_choices.append(label_str)
-                voucher_map[label_str] = l_row
-
-            selected_v_label = st.selectbox(
-                (
-                    "Select Transaction Log ID:"
-                    if not is_arabic
-                    else "اختر رقم حركة المخزن:"
-                ),
-                options=voucher_choices,
             )
-            chosen_log = voucher_map[selected_v_label]
-            q_shift = float(
-                pd.to_numeric(chosen_log.get("quantity_change", 0.0), errors="coerce")
-                or 0.0
-            )
-            v_direction = (
-                "INBOUND SHIPMENT / RECEIVING VOUCHER"
-                if q_shift >= 0
-                else "OUTBOUND FEED WITHDRAWAL VOUCHER"
-            )
-
-            st.markdown(
-                f"""
-                <div style="border: 2px solid #2e7d32; border-radius: 6px; padding: 20px; background: #ffffff; color: #111111; margin-top: 12px;">
-                    <h3 style="color: #1b5e20; text-align: center; margin-bottom: 4px;">myHerdFinance Feed Warehouse</h3>
-                    <p style="text-align: center; font-weight: bold; margin-top: 0;">{v_direction}</p>
-                    <hr/>
-                    <p><strong>Transaction ID:</strong> #{chosen_log.get("id", "")}</p>
-                    <p><strong>Date:</strong> {chosen_log.get("received_date", "")}</p>
-                    <p><strong>Feed Ingredient:</strong> {chosen_log.get("item_name", "")}</p>
-                    <p><strong>Quantity Movement:</strong> {q_shift:,.2f} kg</p>
-                    <p><strong>Operational Notes / Details:</strong> {chosen_log.get("comments", "") or "-"}</p>
-                    <br/>
-                    <div style="display: flex; justify-content: space-between; margin-top: 16px;">
-                        <span>Prepared By: ___________________________</span>
-                        <span>Authorized Sign-off: ___________________________</span>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            st.caption(
-                "Tip: Press Ctrl + P in your browser to print this voucher directly."
+        elif tot_daily_kg <= 0:
+            st.warning(
+                tr(
+                    "Please enter at least one positive intake value before saving.",
+                    "يرجى إدخال قيمة موجبة لمكون واحد على الأقل قبل الحفظ.",
+                )
             )
         else:
-            st.info(
-                "No warehouse movement logs available for voucher generation."
-                if not is_arabic
-                else "لا توجد حركات مخزنية متاحة لإنشاء سند."
-            )
-
-    with sub_audit:
-        if isinstance(df_logs, pd.DataFrame) and not df_logs.empty:
-            st.dataframe(df_logs, width="stretch", hide_index=True)
-            csv_bytes = df_logs.to_csv(index=False).encode("utf-8-sig")
-            st.download_button(
-                label=(
-                    "⬇️ Download Warehouse Movement Audit (CSV)"
-                    if not is_arabic
-                    else "⬇️ تحميل سجل حركة المخزن (CSV)"
-                ),
-                data=csv_bytes,
-                file_name=f"feed_movement_audit_{date.today().isoformat()}.csv",
-                mime="text/csv",
-            )
-        else:
-            st.info("No movement logs to export.")
+            try:
+                items_to_save = [
+                    (
+                        ing_id_lookup[str(dr["ingredient_name"])],
+                        str(dr["db_allocation_mode"]),
+                        float(dr["db_allocation_val"] or 0.0),
+                    )
+                    for _, dr in df_proto.iterrows()
+                    if str(dr["db_allocation_mode"]) != "NONE"
+                    and float(dr["db_allocation_val"] or 0.0) > 0
+                    and str(dr["ingredient_name"]) in ing_id_lookup
+                ]
+                db.save_monthly_ration_plan(
+                    schedule_month=str(proto_month or "").strip(),
+                    recipe_type=proto_recipe_type,
+                    category=proto_category,
+                    weight_tier=proto_tier,
+                    rough_food_kg_head=proto_rough_total_kg,
+                    dry_food_kg_head=proto_dry_total_kg,
+                    notes=proto_notes,
+                    items_to_save=items_to_save,
+                )
+                refresh_feed_cache_and_rerun()
+            except Exception as e:
+                st.error(f"Database Error: {e}")

@@ -3,9 +3,11 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import pandas as pd  # type: ignore[reportMissingModuleSource]
 import os
-from datetime import datetime
+from datetime import datetime, date, timedelta
 import importlib
 from supabase import Client, create_client  # type: ignore[reportMissingImports]
+import re
+from typing import Dict, Iterable, List, Optional, Tuple
 
 # 1. Try to get values from st.secrets (Local/Streamlit Cloud)
 # 2. If that fails, try to get values from Render Environment Variables (os.environ)
@@ -23,7 +25,6 @@ supabase: Client = create_client(url, key)
 
 def create_connection():
     """Establishes a connection to the Cloud PostgreSQL database."""
-    # Now this works because 'st' is defined above
     conn_str = st.secrets["CONNECTION_STRING"]
     conn = psycopg2.connect(conn_str)
     with conn.cursor() as cursor:
@@ -33,11 +34,8 @@ def create_connection():
 
 def init_db():
     """Initializes database tables in the public schema."""
-    conn = (
-        create_connection()
-    )  # Establishes a connection to the PostgreSQL database using the connection string from Streamlit secrets.
-
-    cursor = conn.cursor()  # Using 'public.' prefix to guarantee visibility
+    conn = create_connection()
+    cursor = conn.cursor()
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS public.herd (
             tag_no TEXT PRIMARY KEY,
@@ -66,10 +64,10 @@ def init_db():
             tag_no TEXT NOT NULL,
             weight_kg REAL NOT NULL,
             feed_consumed_since_last_kg REAL DEFAULT 0.0,
-            weigh_date DATE NOT NULL, # Modified to DATE type for consistency
+            weigh_date DATE NOT NULL, -- Modified to DATE type for consistency
             comments TEXT,
-            entry_date DATE NOT NULL, # Added entry_date to track when the log was entered
-            feed_cost REAL DEFAULT 0.0, # Added feed_cost to track the cost of feed consumed
+            entry_date DATE NOT NULL, -- Added entry_date to track when the log was entered
+            feed_cost REAL DEFAULT 0.0, -- Added feed_cost to track the cost of feed consumed
             FOREIGN KEY (tag_no) REFERENCES public.herd(tag_no) ON DELETE CASCADE
         );
     """)
@@ -99,17 +97,11 @@ def initialize_db():
     init_db()
 
 
-import streamlit as st
-
-
 @st.cache_data(ttl=60)  # This stores the data in memory for 60 seconds
 def get_table_data(table_name):
     """Retrieves records using public schema."""
-    conn = (
-        create_connection()
-    )  # Establishes a connection to the PostgreSQL database using the connection string from Streamlit secrets.
-
-    query = f"SELECT * FROM public.{table_name}"  # Using 'public.' prefix to guarantee visibility
+    conn = create_connection()
+    query = f"SELECT * FROM public.{table_name}"
     try:
         with conn.cursor() as cursor:
             cursor.execute(query)
@@ -150,9 +142,6 @@ def execute_custom_query(query, params=(), is_select=True):
         conn.close()
 
 
-# ... (Keep your existing helper functions like add_animal, etc., below here)
-
-
 # -------------------------------------------------------------------------
 # FLEXIBLE MODULE BINDINGS REQUIRED BY APP.PY
 # -------------------------------------------------------------------------
@@ -173,25 +162,8 @@ def add_animal(tag_no, category, status, birth_date, reg_date, price, comments="
 
 def update_animal_category(tag_no, new_category):
     """Updates the classification bucket of a specific animal ID."""
-    # 🟢 Changed ? to %s for PostgreSQL
     query = "UPDATE herd SET category = %s WHERE tag_no = %s"
     execute_custom_query(query, (new_category, tag_no), is_select=False)
-
-
-# Old function commented out for future reference; replaced by register_birth_and_update_herd in app.py
-# def register_birth_event(
-#    ewe_tag, birth_date, lambs_count, foster_ewe=None, comments=""
-# ):
-#    """Logs a successful lambing birth occurrence with optional foster/comment specs."""
-#    query = """
-#        INSERT INTO birth_records (ewe_tag_no, birth_date, lambs_count, foster_ewe_tag, comments)
-#        VALUES (%s, %s, %s, %s, %s)
-#    """
-#    execute_custom_query(
-#        query, (ewe_tag, birth_date, lambs_count, foster_ewe, comments), is_select=False
-#    )
-
-# New function to handle both birth registration and herd update in a single transaction
 
 
 def register_birth_and_update_herd(
@@ -247,8 +219,6 @@ def log_growth_metrics_advanced(
     Inserts a new growth record including feed consumption and cost.
     Ensures feed_kg maps to feed_consumed_since_last_kg column.
     """
-    # 1. Define the SQL INSERT statement
-    # We now include feed_cost in both the column list and the values list
     query = """
         INSERT INTO weight_logs (
             tag_no, 
@@ -260,22 +230,15 @@ def log_growth_metrics_advanced(
             entry_date
         ) VALUES (%s, %s, %s, %s, %s, %s, %s);
     """
-
-    # 2. Set the entry date to the current date
     entry_date = datetime.now().date()
-
-    # 3. Define the data tuple
-    # The order MUST match the columns listed in the query above
     params = (tag_no, weight, feed_kg, feed_cost, weigh_date, comments, entry_date)
-
-    # 4. Execute the command
     execute_custom_query(query, params, is_select=False)
 
 
 def insert_weight_log(
     tag_no, weight_kg, feed_kg, feed_cost, weigh_date, comments, entry_date
 ):
-    # 7 arguments
+    """Inserts a weight log row with explicit entry_date."""
     query = """
         INSERT INTO weight_logs (tag_no, weight_kg, feed_consumed_since_last_kg, feed_cost, weigh_date, comments, entry_date)
         VALUES (%s, %s, %s, %s, %s, %s, %s);
@@ -287,7 +250,7 @@ def insert_weight_log(
 def update_weight_log(
     log_id, tag_no, weight_kg, feed_kg, feed_cost, weigh_date, comments, entry_date
 ):
-    # 8 arguments
+    """Updates an existing weight log row by id."""
     query = """
         UPDATE weight_logs 
         SET tag_no = %s, weight_kg = %s, feed_consumed_since_last_kg = %s, 
@@ -309,10 +272,7 @@ def update_weight_log(
 
 def sell_or_slaughter_animal(tag_no, structural_status, sale_price=None, date_str=None):
     """Modifies an animal status and updates financial records dynamically."""
-
-    # 1. Logic check: If a valid sale price (> 0) is provided, update financial columns
     if sale_price is not None and float(sale_price) > 0:
-        # Update status AND financial data
         query = """
             UPDATE herd 
             SET status = %s, sale_price = %s, sale_date = %s 
@@ -322,8 +282,6 @@ def sell_or_slaughter_animal(tag_no, structural_status, sale_price=None, date_st
             query, (structural_status, sale_price, date_str, tag_no), is_select=False
         )
     else:
-        # No price provided (e.g., Status changed to "Died" or "Donate"),
-        # so just update the status without touching financial columns.
         query = "UPDATE herd SET status = %s WHERE tag_no = %s"
         execute_custom_query(query, (structural_status, tag_no), is_select=False)
 
@@ -392,10 +350,6 @@ def save_feed_recipe_advanced(recipe_type, breakdown_string, calculated_cost):
     conn.close()
 
 
-# import psycopg2
-# import streamlit as st
-
-
 def get_supabase_connection():
     """Establishes a direct, secure connection to the cloud Supabase PostgreSQL database."""
     conn_str = st.secrets["CONNECTION_STRING"]
@@ -416,7 +370,7 @@ def verify_user_login(username, password):
 
         cursor.close()
         conn.close()
-        return user  # Returns (username, role) if found, or None if incorrect
+        return user
     except Exception as e:
         st.error(f"Database connection error: {e}")
         return None
@@ -445,14 +399,12 @@ def log_system_activity(
 
 def update_single_record(table_name, pk_column, pk_value, target_column, new_value):
     """Safely updates a single specific cell in the cloud database without destroying table structure."""
-    # We dynamically insert the table and column names, but safely parameterize the values
     query = f"UPDATE {table_name} SET {target_column} = %s WHERE {pk_column} = %s"
     execute_custom_query(query, (new_value, pk_value), is_select=False)
 
 
 def draw_home_button():
     """Renders a consistent 'Return to Dashboard' button."""
-    # We use st.container to ensure it stays neatly at the top
     if st.button("⬅️ Return to Control Room"):
         st.switch_page("Dashboard.py")
 
@@ -461,7 +413,6 @@ def update_table_record(table_name, key_column, record_id, column_name, new_valu
     """Updates a record using a dynamic key column."""
     conn = get_supabase_connection()
     cur = conn.cursor()
-    # Dynamic column names: We use the key_column provided by the UI
     query = f"UPDATE public.{table_name} SET {column_name} = %s WHERE {key_column} = %s"
     cur.execute(query, (new_value, record_id))
     conn.commit()
@@ -486,11 +437,9 @@ def log_warehouse_movement(
     """
     Transactional function: Updates inventory balance AND logs history.
     """
-    # Ensure get_supabase_connection() is available in this file
     with get_supabase_connection() as conn:
         with conn.cursor() as cur:
             try:
-                # 1. Log the transaction (The History)
                 sql_log = """
                     INSERT INTO inventory_logs (item_name, quantity_change, received_date, comments)
                     VALUES (%s, %s, %s, %s);
@@ -499,7 +448,6 @@ def log_warehouse_movement(
                     sql_log, (item_name, quantity_shift, received_date, comments)
                 )
 
-                # 2. Update the current balance (The Inventory Table)
                 sql_update = """
                     UPDATE inventory 
                     SET quantity_kg = quantity_kg + %s,
@@ -508,7 +456,6 @@ def log_warehouse_movement(
                 """
                 cur.execute(sql_update, (quantity_shift, unit_cost, item_name))
 
-                # Commit both actions together
                 conn.commit()
                 return True
             except Exception as e:
@@ -521,7 +468,7 @@ def draw_header_navigation():
     col1, col2 = st.columns([1, 1])
     with col1:
         if st.button("🏠 Control Room"):
-            st.switch_page("Dashboard.py")  # Ensure this matches your home file name
+            st.switch_page("Dashboard.py")
     with col2:
         if st.button("📊 Performance Report"):
             st.switch_page("7_📈_Performance_Report.py")
@@ -545,7 +492,6 @@ def is_active(status):
 def get_or_create_customer(supabase, name, mobile, address, contact_name):
     """Checks if a customer exists by mobile number. If yes, returns their ID. If no, creates them."""
     try:
-        # Check if customer exists
         response = (
             supabase.table("customers")
             .select("customer_id")
@@ -555,7 +501,6 @@ def get_or_create_customer(supabase, name, mobile, address, contact_name):
         if response.data and len(response.data) > 0:
             return response.data[0]["customer_id"]
 
-        # If not, insert new customer
         new_customer = {
             "customer_name": name,
             "mobile_number": mobile,
@@ -586,7 +531,7 @@ def save_cutting_order(
             "target_box_weight_kg": target_box_weight,
             "special_instructions": special_instructions,
             "status": "Pending",
-            **parts_dict,  # Unpacks the 12 part checkboxes (e.g., part_head=True/False, etc.)
+            **parts_dict,
         }
         response = supabase.table("cutting_orders").insert(order_data).execute()
         return response.data is not None
@@ -629,7 +574,7 @@ def log_butcher_performance(
             "order_id": order_id if order_id else None,
             "work_date": str(work_date),
             "shift_hours": shift_hours,
-            "task_role": task_role,  # 'Slaughtering' or 'Cutting'
+            "task_role": task_role,
             "units_completed": units_completed,
             "performance_notes": notes,
         }
@@ -718,15 +663,8 @@ def get_butchers_lookup(supabase):
 
 
 # ===============================================
-# This is a new added section to fetch the active herd biological asset valuation view from Supabase.
+# VALUATION & AUDIT VIEWS
 # ===============================================
-# These functions are designed to be called from the Streamlit pages, such as 14_Executive_Reports.py, to retrieve and display the valuation data.
-# Only the get_biological_asset_valuation function is used in the report page, but the others are provided for future expansion if needed.
-# Overall, these functions encapsulate the database access logic and provide a clean interface for the Streamlit app to retrieve the necessary data without exposing raw SQL queries in the page code.
-# ================================================
-import psycopg2
-import os
-import streamlit as st
 
 
 def _get_pg_connection():
@@ -783,3 +721,624 @@ def get_feed_inventory_audit():
     except Exception as e:
         print(f"Error in get_feed_inventory_audit: {e}")
         return []
+
+
+# ==========================================
+# MONTHLY RATION PLANS & WEIGHT LOG HELPERS
+# ==========================================
+
+
+def _coerce_date(val):
+    """Converts date, datetime, ISO string, or None into a datetime.date object."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    try:
+        return pd.to_datetime(val).date()
+    except Exception:
+        return None
+
+
+def get_weight_tier(weight_kg: float) -> str:
+    """Classifies live weight into Fattening weight brackets."""
+    w = float(weight_kg or 0.0)
+    if w < 30.0:
+        return "< 30 kg"
+    elif w <= 45.0:
+        return "30-45 kg"
+    return "> 45 kg"
+
+
+def fetch_feed_ingredients() -> pd.DataFrame:
+    """Fetches master feed ingredients from public.feed_ingredients."""
+    try:
+        with _get_pg_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT ingredient_id, ingredient_name, feeding_group, unit_cost_egp
+                    FROM public.feed_ingredients
+                    ORDER BY feeding_group, ingredient_name;
+                """)
+                rows = cur.fetchall()
+                columns = [desc[0] for desc in (cur.description or [])]
+                return pd.DataFrame(rows, columns=columns)
+    except Exception as e:
+        print(f"Error in fetch_feed_ingredients: {e}")
+        return pd.DataFrame()
+
+
+def fetch_daily_ration_summary(schedule_month: str | None = None) -> pd.DataFrame:
+    """Fetches combined daily ration summary rows from public.view_daily_ration_summary."""
+    try:
+        with _get_pg_connection() as conn:
+            with conn.cursor() as cur:
+                if schedule_month:
+                    cur.execute(
+                        """
+                        SELECT *
+                        FROM public.view_daily_ration_summary
+                        WHERE schedule_month = %s
+                        ORDER BY recipe_type, category, weight_tier;
+                        """,
+                        (schedule_month,),
+                    )
+                else:
+                    cur.execute("""
+                        SELECT *
+                        FROM public.view_daily_ration_summary
+                        ORDER BY schedule_month DESC, recipe_type, category, weight_tier;
+                    """)
+                rows = cur.fetchall()
+                columns = [desc[0] for desc in (cur.description or [])]
+                return pd.DataFrame(rows, columns=columns)
+    except Exception as e:
+        print(f"Error in fetch_daily_ration_summary: {e}")
+        return pd.DataFrame()
+
+
+def fetch_ration_plan_items(plan_id: int) -> pd.DataFrame:
+    """Fetches ration items joined with feed_ingredients for a given plan_id."""
+    try:
+        with _get_pg_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        m.item_id,
+                        m.plan_id,
+                        m.ingredient_id,
+                        i.ingredient_name,
+                        i.feeding_group,
+                        i.unit_cost_egp,
+                        m.allocation_mode,
+                        m.allocation_val
+                    FROM public.monthly_ration_items m
+                    JOIN public.feed_ingredients i
+                        ON i.ingredient_id = m.ingredient_id
+                    WHERE m.plan_id = %s
+                    ORDER BY i.feeding_group, i.ingredient_name;
+                    """,
+                    (int(plan_id),),
+                )
+                rows = cur.fetchall()
+                columns = [desc[0] for desc in (cur.description or [])]
+                return pd.DataFrame(rows, columns=columns)
+    except Exception as e:
+        print(f"Error in fetch_ration_plan_items: {e}")
+        return pd.DataFrame()
+
+
+def calculate_weight_log_feed(
+    ration_df: pd.DataFrame,
+    weigh_date,
+    prev_weigh_date,
+    category: str,
+    ref_weight_kg: float,
+) -> tuple[float, int]:
+    """
+    Returns (feed_consumed_since_last_kg, feed_cost_egp) for a weighing interval
+    using public.view_daily_ration_summary.
+    """
+    curr_dt = _coerce_date(weigh_date)
+    prev_dt = _coerce_date(prev_weigh_date)
+    if curr_dt is None or prev_dt is None or curr_dt <= prev_dt:
+        return 0.0, 0
+    if ration_df is None or ration_df.empty:
+        return 0.0, 0
+
+    elapsed_days = (curr_dt - prev_dt).days
+    target_month = curr_dt.strftime("%Y-%m")
+    month_df = ration_df[ration_df["schedule_month"] == target_month]
+    if month_df.empty:
+        return 0.0, 0
+
+    tier = get_weight_tier(float(ref_weight_kg or 0.0))
+
+    # 1. Fattening match by weight_tier
+    match = month_df[
+        (month_df["recipe_type"] == "Fattening") & (month_df["weight_tier"] == tier)
+    ]
+    # 2. General Herd match by exact category
+    if match.empty and category:
+        match = month_df[
+            (month_df["recipe_type"] == "General Herd")
+            & (month_df["category"] == category)
+        ]
+    # 3. Fallback to General Herd 'ALL'
+    if match.empty:
+        match = month_df[
+            (month_df["recipe_type"] == "General Herd")
+            & (month_df["weight_tier"] == "ALL")
+        ]
+
+    if match.empty:
+        return 0.0, 0
+
+    row = match.iloc[0]
+    daily_kg = float(row.get("total_daily_kg_head") or 0.0)
+    blended_cost = float(row.get("blended_cost_per_kg_egp") or 0.0)
+
+    feed_consumed_kg = round(elapsed_days * daily_kg, 2)
+    feed_cost_egp = int(round(elapsed_days * daily_kg * blended_cost))
+    return feed_consumed_kg, feed_cost_egp
+
+
+def expand_plan_withdrawal_kg(
+    plan_row: dict,
+    items_df: pd.DataFrame,
+    head_count: int,
+    days_covered: int,
+) -> pd.DataFrame:
+    """
+    Expands a monthly_ration_plans header row and its monthly_ration_items rows
+    into actual ingredient kilograms to withdraw for head_count * days_covered.
+    """
+    rough_kg_head = float((plan_row or {}).get("rough_food_kg_head") or 0.0)
+    heads = int(head_count or 0)
+    days = int(days_covered or 0)
+    if items_df is None or items_df.empty or heads <= 0 or days <= 0:
+        return pd.DataFrame(
+            columns=[
+                "ingredient_id",
+                "ingredient_name",
+                "feeding_group",
+                "allocation_mode",
+                "allocation_val",
+                "kg_per_head_day",
+                "total_withdrawal_kg",
+            ]
+        )
+
+    rows = []
+    for _, item in items_df.iterrows():
+        mode = item.get("allocation_mode")
+        val = float(item.get("allocation_val") or 0.0)
+        if mode == "PCT_OF_ROUGH":
+            kg_per_head_day = rough_kg_head * (val / 100.0)
+        elif mode == "KG_PER_HEAD":
+            kg_per_head_day = val
+        else:
+            kg_per_head_day = 0.0
+
+        total_kg = round(heads * days * kg_per_head_day, 3)
+        rows.append(
+            {
+                "ingredient_id": int(item["ingredient_id"]),
+                "ingredient_name": item["ingredient_name"],
+                "feeding_group": item["feeding_group"],
+                "allocation_mode": mode,
+                "allocation_val": val,
+                "kg_per_head_day": round(kg_per_head_day, 4),
+                "total_withdrawal_kg": total_kg,
+            }
+        )
+    return pd.DataFrame(rows)
+
+    # ===========================================
+    # Page 5 Functions
+    # ============================================
+
+
+# from typing import Dict, Iterable, Tuple
+# import pandas as pd
+
+
+def save_monthly_ration_plan(
+    schedule_month: str,
+    recipe_type: str,
+    category: str,
+    weight_tier: str,
+    rough_food_kg_head: float,
+    dry_food_kg_head: float,
+    notes: str,
+    items_to_save: Iterable[Tuple[int, str, float]],
+) -> int:
+    """
+    Upserts a monthly ration plan header and replaces its ingredient rows in
+    public.monthly_ration_items. Returns the persisted plan_id.
+    items_to_save yields (ingredient_id, allocation_mode, allocation_val).
+    """
+    execute_custom_query(
+        """
+        INSERT INTO public.monthly_ration_plans (
+            schedule_month, recipe_type, category, weight_tier,
+            rough_food_kg_head, dry_food_kg_head, notes
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (schedule_month, category, weight_tier)
+        DO UPDATE SET
+            recipe_type = EXCLUDED.recipe_type,
+            rough_food_kg_head = EXCLUDED.rough_food_kg_head,
+            dry_food_kg_head = EXCLUDED.dry_food_kg_head,
+            notes = EXCLUDED.notes;
+        """,
+        (
+            str(schedule_month),
+            str(recipe_type),
+            str(category),
+            str(weight_tier),
+            float(rough_food_kg_head),
+            float(dry_food_kg_head),
+            str(notes or "").strip(),
+        ),
+        is_select=False,
+    )
+
+    plan_df = execute_custom_query(
+        """
+        SELECT plan_id FROM public.monthly_ration_plans
+        WHERE schedule_month = %s AND category = %s AND weight_tier = %s;
+        """,
+        (str(schedule_month), str(category), str(weight_tier)),
+        is_select=True,
+    )
+    if not isinstance(plan_df, pd.DataFrame) or plan_df.empty:
+        raise RuntimeError("Failed to retrieve saved monthly_ration_plans.plan_id.")
+
+    plan_id = int(plan_df.iloc[0]["plan_id"])
+    execute_custom_query(
+        "DELETE FROM public.monthly_ration_items WHERE plan_id = %s;",
+        (plan_id,),
+        is_select=False,
+    )
+
+    for ing_id, alloc_mode, alloc_val in items_to_save:
+        if alloc_mode != "NONE" and float(alloc_val) > 0:
+            execute_custom_query(
+                """
+                INSERT INTO public.monthly_ration_items (
+                    plan_id, ingredient_id, allocation_mode, allocation_val
+                )
+                VALUES (%s, %s, %s, %s);
+                """,
+                (plan_id, int(ing_id), str(alloc_mode), round(float(alloc_val), 4)),
+                is_select=False,
+            )
+
+    return plan_id
+
+
+def clean_item_name(val: str) -> str:
+    return re.sub(r"\s+", " ", str(val or "")).strip()
+
+
+def normalize_ingredient_key(val: str) -> str:
+    """Maps variant ingredient names from inventory_logs/GL 5010 to canonical keys."""
+    s = clean_item_name(val).lower()
+    if not s:
+        return ""
+    if "barseem" in s or "برسيم" in s:
+        return "Barseem Hegazy"
+    if "hay" in s or "bean" in s or "تبن" in s:
+        return "Hay Bean"
+    if "corn" in s or "ذرة" in s:
+        return "Corn"
+    if "wheat" in s or "غلة" in s or "قمح" in s:
+        return "Wheat"
+    if "radda" in s or "bran" in s or "ردة" in s:
+        return "Radda"
+    if "soy" in s or "صويا" in s:
+        return "Soybeans"
+    if "barley" in s or "شعير" in s:
+        return "Barley"
+    return clean_item_name(val)
+
+
+def match_master_ingredient_name(
+    canonical_key: str, master_names: List[str]
+) -> Optional[str]:
+    """Finds the exact ingredient_name in feed_ingredients matching a canonical key."""
+    if not canonical_key or not master_names:
+        return None
+    for m in master_names:
+        if normalize_ingredient_key(m) == canonical_key:
+            return m
+    return None
+
+
+def normalize_category(val) -> str:
+    text = str(val).strip() if pd.notna(val) else ""
+    if text == "Ewe":
+        return "Ewes"
+    if text in (
+        "(Small) - (Female))",
+        "(Small) - (Female)",
+        "Small - Female",
+        "Small-Female",
+    ):
+        return "(Small) (Female)"
+    if text in ("(Small) - (Male)", "Small - Male", "Small-Male"):
+        return "(Small) (Male)"
+    return text
+
+
+def _extract_logged_total(comment_val) -> Optional[float]:
+    if comment_val is None or (isinstance(comment_val, float) and pd.isna(comment_val)):
+        return None
+    m = re.search(r"Total:\s*\$?([\d,]+(?:\.\d+)?)", str(comment_val))
+    if m:
+        try:
+            return float(m.group(1).replace(",", ""))
+        except ValueError:
+            return None
+    return None
+
+
+def build_actual_purchase_intelligence(
+    df_inv_logs: pd.DataFrame,
+    df_tx: pd.DataFrame,
+    master_names: List[str],
+    ing_cost_lookup: Dict[str, float],
+    stock_lookup: Dict[str, float],
+    lookback_days: Optional[int] = None,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Reconciles actual feed purchases from inventory_logs (excluding STOCKTAKE_ADJ)
+    and approved GL 5010 DEBIT rows in financial_transactions.
+    """
+    cutoff_dt: Optional[date] = None
+    if lookback_days is not None and lookback_days > 0:
+        cutoff_dt = date.today() - timedelta(days=lookback_days)
+
+    inv_rows = pd.DataFrame()
+    if df_inv_logs is not None and not df_inv_logs.empty:
+        il = df_inv_logs.copy()
+        if "comments" in il.columns:
+            il = il[
+                ~il["comments"]
+                .astype(str)
+                .str.contains("STOCKTAKE_ADJ", case=False, na=False)
+            ].copy()
+        qty_values = (
+            il["quantity_change"]
+            if "quantity_change" in il.columns
+            else pd.Series(0.0, index=il.index)
+        )
+        il["_qty"] = pd.to_numeric(qty_values, errors="coerce").fillna(0.0)
+        il = il[il["_qty"] > 0].copy()
+        received_dates = (
+            il["received_date"]
+            if "received_date" in il.columns
+            else pd.Series(pd.NaT, index=il.index)
+        )
+        il["_dt"] = pd.to_datetime(received_dates, errors="coerce").dt.date
+        if cutoff_dt is not None:
+            il = il[il["_dt"].notna() & (il["_dt"] >= cutoff_dt)].copy()
+        item_names = (
+            il["item_name"]
+            if "item_name" in il.columns
+            else pd.Series("", index=il.index)
+        )
+        il["_canon"] = item_names.apply(normalize_ingredient_key)
+        il["_logged_total"] = (
+            il["comments"].apply(_extract_logged_total)
+            if "comments" in il.columns
+            else None
+        )
+        il = il[il["_canon"] != ""].copy()
+
+        if not il.empty:
+            inv_rows = il.groupby(["_dt", "_canon"], as_index=False).agg(
+                purchased_kg=("_qty", "sum"),
+                inv_logged_total=(
+                    "_logged_total",
+                    lambda s: s.dropna().sum() if s.notna().any() else None,
+                ),
+            )
+
+    tx_rows = pd.DataFrame()
+    if df_tx is not None and not df_tx.empty and "account_code" in df_tx.columns:
+        gl = df_tx[df_tx["account_code"].astype(str).str.strip() == "5010"].copy()
+        if "approved" in gl.columns:
+            gl = gl[pd.to_numeric(gl["approved"], errors="coerce") == 1].copy()
+        if "tx_flow" in gl.columns:
+            gl = gl[gl["tx_flow"].astype(str).str.upper().str.strip() == "DEBIT"].copy()
+
+        desc_s = (
+            gl["description"].astype(str)
+            if "description" in gl.columns
+            else pd.Series("", index=gl.index)
+        )
+        exclude_mask = (
+            desc_s.str.startswith("Audited Feed Sync", na=False)
+            | desc_s.str.contains("Manual feed cost allocation", case=False, na=False)
+            | desc_s.str.contains(
+                "Payment for feed consumed by Tag", case=False, na=False
+            )
+            | desc_s.str.contains("تقاوي", na=False)
+            | desc_s.str.contains("ايجار", na=False)
+        )
+        gl = gl[~exclude_mask].copy()
+        gl["_dt"] = (
+            pd.to_datetime(gl["date"], errors="coerce").dt.date
+            if "date" in gl.columns
+            else pd.NaT
+        )
+        if cutoff_dt is not None:
+            gl = gl[gl["_dt"].notna() & (gl["_dt"] >= cutoff_dt)].copy()
+        desc_s = (
+            gl["description"]
+            if "description" in gl.columns
+            else pd.Series("", index=gl.index)
+        )
+        gl["_canon"] = desc_s.apply(normalize_ingredient_key)
+        amount_s = (
+            gl["amount"] if "amount" in gl.columns else pd.Series(0.0, index=gl.index)
+        )
+        gl["_amt"] = pd.to_numeric(amount_s, errors="coerce").fillna(0.0)
+        gl = gl[(gl["_canon"] != "") & (gl["_amt"] > 0)].copy()
+
+        if not gl.empty:
+            tx_rows = gl.groupby(["_dt", "_canon"], as_index=False).agg(
+                gl_amount=("_amt", "sum"),
+            )
+
+    if inv_rows.empty and tx_rows.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    if inv_rows.empty:
+        paired = tx_rows.copy()
+        paired["purchased_kg"] = 0.0
+        paired["inv_logged_total"] = None
+    elif tx_rows.empty:
+        paired = inv_rows.copy()
+        paired["gl_amount"] = None
+    else:
+        paired = pd.merge(inv_rows, tx_rows, on=["_dt", "_canon"], how="outer")
+
+    paired["purchased_kg"] = pd.to_numeric(
+        paired["purchased_kg"], errors="coerce"
+    ).fillna(0.0)
+    paired["resolved_cost"] = paired["inv_logged_total"].fillna(paired["gl_amount"])
+    paired["unit_price_egp"] = paired.apply(
+        lambda r: (
+            round(float(r["resolved_cost"]) / float(r["purchased_kg"]), 3)
+            if pd.notna(r["resolved_cost"]) and float(r["purchased_kg"]) > 0
+            else None
+        ),
+        axis=1,
+    )
+    paired = paired.sort_values(["_dt", "_canon"]).reset_index(drop=True)
+
+    valid_kg = paired[paired["purchased_kg"] > 0].copy()
+    if valid_kg.empty:
+        return pd.DataFrame(), paired
+
+    summary_rows = []
+    total_all_purchased_kg = float(valid_kg["purchased_kg"].sum())
+
+    for canon_key, grp in valid_kg.groupby("_canon"):
+        master_nm = match_master_ingredient_name(str(canon_key), master_names) or str(
+            canon_key
+        )
+        tot_kg = float(grp["purchased_kg"].sum())
+        priced_sub = grp[grp["resolved_cost"].notna() & (grp["purchased_kg"] > 0)]
+        priced_kg = (
+            float(priced_sub["purchased_kg"].sum()) if not priced_sub.empty else 0.0
+        )
+        tot_cost = (
+            float(priced_sub["resolved_cost"].sum()) if not priced_sub.empty else 0.0
+        )
+        w_avg = round(tot_cost / priced_kg, 3) if priced_kg > 0 else None
+        prices_series = grp["unit_price_egp"].dropna()
+        min_p = (
+            round(float(prices_series.min()), 3) if not prices_series.empty else None
+        )
+        max_p = (
+            round(float(prices_series.max()), 3) if not prices_series.empty else None
+        )
+        latest_p = (
+            round(float(prices_series.iloc[-1]), 3) if not prices_series.empty else None
+        )
+
+        summary_rows.append(
+            {
+                "canonical_key": canon_key,
+                "master_name": master_nm,
+                "deliveries": int(len(grp)),
+                "total_purchased_kg": round(tot_kg, 2),
+                "priced_kg": round(priced_kg, 2),
+                "total_cost_egp": round(tot_cost, 2),
+                "weighted_avg_price": w_avg,
+                "latest_price": latest_p,
+                "min_price": min_p,
+                "max_price": max_p,
+                "current_master_cost": round(
+                    float(ing_cost_lookup.get(master_nm, 0.0)), 3
+                ),
+                "current_stock_kg": round(float(stock_lookup.get(master_nm, 0.0)), 2),
+                "purchase_mix_pct": (
+                    round((tot_kg / total_all_purchased_kg) * 100.0, 2)
+                    if total_all_purchased_kg > 0
+                    else 0.0
+                ),
+            }
+        )
+
+    df_summary = (
+        pd.DataFrame(summary_rows)
+        .sort_values("total_purchased_kg", ascending=False)
+        .reset_index(drop=True)
+    )
+    return df_summary, paired
+
+
+RATION_ELIGIBLE_CATEGORIES = [
+    "Fattening",
+    "Ewes",
+    "Pregnant",
+    "Permanent Sire",
+    "(Small) (Female)",
+    "(Small) (Male)",
+]
+
+
+def compute_live_ration_eligible_counts(df_herd: pd.DataFrame) -> dict:
+    """
+    Returns live ration-eligible headcounts per category from public.herd:
+      - Keeps only status == 'Active/Healthy' (case-insensitive)
+      - Excludes unweaned (Small) lambs where age_days <= 61
+      - Normalizes category names with normalize_category()
+      - Counts 1 row = 1 animal (head)
+    """
+    counts = {cat: 0 for cat in RATION_ELIGIBLE_CATEGORIES}
+    if df_herd is None or df_herd.empty or "category" not in df_herd.columns:
+        return counts
+
+    work = df_herd.copy()
+
+    # 1. Keep only Active/Healthy animals
+    if "status" in work.columns:
+        work = work[
+            work["status"].fillna("").astype(str).str.strip().str.lower()
+            == "active/healthy"
+        ].copy()
+
+    if work.empty:
+        return counts
+
+    # 2. Exclude unweaned 0-2 month small lambs (age_days <= 61)
+    if "birth_date" in work.columns:
+        bdt = pd.to_datetime(work["birth_date"], errors="coerce")
+        age_days = (pd.Timestamp.today().normalize() - bdt).dt.days
+        is_small = (
+            work["category"]
+            .fillna("")
+            .astype(str)
+            .str.contains("small", case=False, na=False)
+        )
+        work = work[~(is_small & (age_days <= 61))].copy()
+
+    if work.empty:
+        return counts
+
+    # 3. Normalize category and count rows
+    work["_cat_norm"] = work["category"].apply(normalize_category)
+    vc = work["_cat_norm"].value_counts()
+    for cat in RATION_ELIGIBLE_CATEGORIES:
+        counts[cat] = int(vc.get(cat, 0))
+
+    return counts

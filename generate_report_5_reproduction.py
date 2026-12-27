@@ -30,10 +30,24 @@ def get_db_connection():
     return psycopg2.connect(db_url)
 
 
+def normalize_category(val) -> str:
+    text = str(val).strip() if pd.notna(val) else ""
+    if text == "Ewe":
+        return "Ewes"
+    if text in (
+        "(Small) - (Female))",
+        "(Small) - (Female)",
+        "Small - Female",
+        "Small-Female",
+    ):
+        return "(Small) (Female)"
+    if text in ("(Small) - (Male)", "Small - Male", "Small-Male"):
+        return "(Small) (Male)"
+    return text
+
+
 def generate_reproduction_report():
-    print(
-        "🔌 Connecting to live Supabase database for Reproductive & Mortality Audit..."
-    )
+    print("Connecting to live Supabase database for Reproductive & Mortality Audit...")
     conn = get_db_connection()
 
     try:
@@ -43,20 +57,45 @@ def generate_reproduction_report():
     finally:
         conn.close()
 
-    # Calculations
+    # Normalize categories & coerce numeric columns safely
+    if not df_herd.empty and "category" in df_herd.columns:
+        df_herd["category_norm"] = df_herd["category"].apply(normalize_category)
+    else:
+        df_herd["category_norm"] = ""
+
+    if not df_births.empty and "lambs_count" in df_births.columns:
+        df_births["lambs_count"] = pd.to_numeric(
+            df_births["lambs_count"], errors="coerce"
+        ).fillna(0)
+
     total_head = len(df_herd)
-    active_head = len(df_herd[df_herd["status"] == "Active/Healthy"])
-    died_head = len(df_herd[df_herd["status"] == "Died"])
+    active_head = (
+        int((df_herd["status"] == "Active/Healthy").sum())
+        if "status" in df_herd.columns
+        else 0
+    )
+    died_head = (
+        int((df_herd["status"] == "Died").sum()) if "status" in df_herd.columns else 0
+    )
     mortality_rate = (died_head / total_head * 100) if total_head > 0 else 0.0
 
     total_birth_events = len(df_births)
     total_lambs_born = int(df_births["lambs_count"].sum()) if not df_births.empty else 0
-    breeding_ewes = len(df_herd[df_herd["category"].isin(["Ewes", "Pregnant"])])
+    breeding_ewes = int(df_herd["category_norm"].isin(["Ewes", "Pregnant"]).sum())
+    pregnant_count = (
+        int(
+            (
+                (df_herd["category_norm"] == "Pregnant")
+                & (df_herd["status"] == "Active/Healthy")
+            ).sum()
+        )
+        if "status" in df_herd.columns
+        else int((df_herd["category_norm"] == "Pregnant").sum())
+    )
     lambing_rate = (
         (total_lambs_born / breeding_ewes * 100) if breeding_ewes > 0 else 0.0
     )
 
-    # PDF Generation Setup
     pdf_filename = "Report_5_Reproductive_Mortality_Dashboard.pdf"
     doc = SimpleDocTemplate(
         pdf_filename,
@@ -98,7 +137,6 @@ def generate_reproduction_report():
         leading=11,
         spaceAfter=6,
     )
-
     table_header = ParagraphStyle(
         "TH",
         parent=styles["Normal"],
@@ -123,7 +161,7 @@ def generate_reproduction_report():
             title_style,
         ),
         Paragraph(
-            "Live Supabase Database Analysis | Lambing Efficiency, Breeding Ewe Performance & Mortality Audit",
+            "Live Supabase Database Analysis | Normalized Categories, Lambing Efficiency & Mortality Audit",
             subtitle_style,
         ),
         HRFlowable(
@@ -131,19 +169,17 @@ def generate_reproduction_report():
         ),
     ]
 
-    # Executive Summary
     story.append(
         Paragraph("1. Executive Summary & Biological Efficiency KPIs", heading_style)
     )
     story.append(
         Paragraph(
-            "This report tracks the reproductive output of your breeding ewes and audits biosecurity leakage (mortality rates). "
-            "Maximizing lambing success and minimizing mortality ensures a steady, low-cost internal supply of feeder lambs for your fattening pens.",
+            f"Tracks breeding ewe output and biosecurity leakage across {total_head} registered records "
+            f"({active_head} Active/Healthy). Category labels are normalized prior to aggregation.",
             body_style,
         )
     )
 
-    # KPI Summary Table
     kpi_data = [
         [
             Paragraph("Performance Indicator", table_header),
@@ -153,29 +189,27 @@ def generate_reproduction_report():
         [
             Paragraph("Total Breeding Ewes (Ewes + Pregnant)", table_cell),
             Paragraph(f"{breeding_ewes} head", table_cell),
-            Paragraph("Core reproductive engine of the flock.", table_cell),
+            Paragraph("Core reproductive engine (normalized).", table_cell),
         ],
         [
             Paragraph("Total Recorded Lambs Born", table_cell),
             Paragraph(
                 f"{total_lambs_born} lambs ({total_birth_events} events)", table_cell
             ),
-            Paragraph(
-                "Internal production supporting replacement pipeline.", table_cell
-            ),
+            Paragraph("Internal supply supporting replacement pipeline.", table_cell),
         ],
         [
             Paragraph("Estimated Lambing Rate", table_cell),
             Paragraph(f"{lambing_rate:.1f}%", table_cell),
-            Paragraph("Lambs born relative to total breeding ewes.", table_cell),
+            Paragraph("Lambs born relative to breeding ewes.", table_cell),
         ],
         [
             Paragraph("Flock Mortality Rate", table_cell),
             Paragraph(f"{mortality_rate:.2f}% ({died_head} losses)", table_cell),
-            Paragraph("Percentage of total herd lost due to mortality.", table_cell),
+            Paragraph("Confirm exit dates for all Died rows in Page 6.", table_cell),
         ],
     ]
-    t1 = Table(kpi_data, colWidths=[170, 130, 240])
+    t1 = Table(kpi_data, colWidths=[170, 130, 240], repeatRows=1)
     t1.setStyle(
         TableStyle(
             [
@@ -195,7 +229,6 @@ def generate_reproduction_report():
     story.append(t1)
     story.append(Spacer(1, 8))
 
-    # Detailed Audit Table
     story.append(
         Paragraph("2. Detailed Inventory Status & Leakage Breakdown", heading_style)
     )
@@ -207,18 +240,19 @@ def generate_reproduction_report():
             Paragraph("Flock Share (%)", table_header),
         ]
     ]
-
     for _, row in df_audit.iterrows():
+        cat_lbl = normalize_category(row.get("animal_category", ""))
+        pct = pd.to_numeric(row.get("percentage_of_total", 0), errors="coerce") or 0.0
         audit_data.append(
             [
-                Paragraph(str(row["animal_category"]), table_cell_bold),
-                Paragraph(str(row["animal_status"]), table_cell),
-                Paragraph(f"{row['headcount']}", table_cell),
-                Paragraph(f"{row['percentage_of_total']}%", table_cell),
+                Paragraph(cat_lbl, table_cell_bold),
+                Paragraph(str(row.get("animal_status", "")), table_cell),
+                Paragraph(f"{row.get('headcount', 0)}", table_cell),
+                Paragraph(f"{pct:.2f}%", table_cell),
             ]
         )
 
-    t2 = Table(audit_data, colWidths=[160, 130, 100, 110])
+    t2 = Table(audit_data, colWidths=[160, 130, 100, 110], repeatRows=1)
     t2.setStyle(
         TableStyle(
             [
@@ -238,7 +272,6 @@ def generate_reproduction_report():
     story.append(t2)
     story.append(Spacer(1, 8))
 
-    # Strategic Takeaways
     story.append(
         Paragraph(
             "3. Strategic Biosecurity & Reproductive Recommendations", heading_style
@@ -246,25 +279,25 @@ def generate_reproduction_report():
     )
     story.append(
         Paragraph(
-            "• <b>Low Mortality Leakage:</b> Mortality remains exceptionally low at ~2.5%, proving that biosecurity and pen hygiene protocols are performing excellently.",
+            f"• <b>Mortality Leakage Check:</b> Current mortality rate is {mortality_rate:.2f}% ({died_head} losses); verify exit dates on Page 6 Tab 1.",
             body_style,
         )
     )
     story.append(
         Paragraph(
-            "• <b>Reproductive Expansion:</b> Capitalize on the 29 pregnant ewes currently in the flock to maximize upcoming weaning crops for the fattening line.",
+            f"• <b>Reproductive Expansion:</b> Track {pregnant_count} active pregnant ewes for maternity grouping and weaning forecasts.",
             body_style,
         )
     )
     story.append(
         Paragraph(
-            "• <b>Individual Ewe Tracking:</b> Continue logging birth events rigorously in `birth_records` to identify high-fertility dam lines for future replacement selections.",
+            "• <b>Birth Record Discipline:</b> Audit birth_records in Page 6 Tab 2 so lambing counts stay reconciled with herd tags.",
             body_style,
         )
     )
 
     doc.build(story)
-    print(f"✅ Successfully generated {pdf_filename} from live Supabase data!")
+    print(f"Successfully generated {pdf_filename} from live Supabase data!")
 
 
 if __name__ == "__main__":

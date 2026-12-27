@@ -32,7 +32,7 @@ def get_db_connection():
 
 
 def generate_timing_report():
-    print("🔌 Connecting to live Supabase database for Off-Take Timing Optimization...")
+    print("Connecting to live Supabase database for Off-Take Timing Optimization...")
     conn = get_db_connection()
 
     try:
@@ -42,20 +42,28 @@ def generate_timing_report():
         conn.close()
 
     if df.empty:
-        print("⚠️ Warning: No data returned from view_offtake_timing_optimization.")
+        print("Warning: No data returned from view_offtake_timing_optimization.")
         return
 
-    # Calculations
+    for col in [
+        "days_on_feed",
+        "start_weight",
+        "end_weight",
+        "total_gain_kg",
+        "adg_grams_per_day",
+        "feed_cost_per_kg_gain",
+    ]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
     avg_days = float(df["days_on_feed"].mean())
     avg_adg = float(df["adg_grams_per_day"].mean())
     avg_gain = float(df["total_gain_kg"].mean())
     avg_cost_gain = float(df["feed_cost_per_kg_gain"].mean())
 
-    # PDF Generation Setup with File Lock Handling
     base_filename = "Report_6_Offtake_Timing_Calculator.pdf"
     pdf_filename = base_filename
 
-    # Try saving; if file is locked by a PDF viewer, append timestamp
     try:
         with open(pdf_filename, "ab"):
             pass
@@ -63,7 +71,7 @@ def generate_timing_report():
         timestamp = int(time.time())
         pdf_filename = f"Report_6_Offtake_Timing_Calculator_{timestamp}.pdf"
         print(
-            f"⚠️ Warning: '{base_filename}' is currently open. Saving as '{pdf_filename}' instead."
+            f"Warning: '{base_filename}' is currently open. Saving as '{pdf_filename}' instead."
         )
 
     doc = SimpleDocTemplate(
@@ -106,7 +114,6 @@ def generate_timing_report():
         leading=11,
         spaceAfter=6,
     )
-
     table_header = ParagraphStyle(
         "TH",
         parent=styles["Normal"],
@@ -131,7 +138,7 @@ def generate_timing_report():
             title_style,
         ),
         Paragraph(
-            "Live Supabase Database Analysis | Complete Flock Growth Velocity, Days on Feed & Optimal Market Selling Window",
+            "Live Supabase Database Analysis (EGP) | Growth Velocity, Days on Feed & Market Window",
             subtitle_style,
         ),
         HRFlowable(
@@ -139,19 +146,17 @@ def generate_timing_report():
         ),
     ]
 
-    # Executive Summary
     story.append(
         Paragraph("1. Executive Summary & Growth Velocity KPIs", heading_style)
     )
     story.append(
         Paragraph(
-            "Identifying the optimal off-take timing prevents animals from being held past their peak biological growth efficiency. "
-            "Once daily weight gain velocity slows down while daily feed costs remain fixed, holding animals further erodes net profit margins.",
+            "Identifies optimal finishing exit timing so animals are not held past peak feed efficiency. "
+            "All gain-cost benchmarks are standardized in EGP.",
             body_style,
         )
     )
 
-    # KPI Summary Table
     kpi_data = [
         [
             Paragraph("Performance Indicator", table_header),
@@ -161,28 +166,25 @@ def generate_timing_report():
         [
             Paragraph("Average Days on Feed (DOF)", table_cell),
             Paragraph(f"{avg_days:.1f} days", table_cell),
-            Paragraph(
-                "Typical duration from initial feeder entry to market off-take.",
-                table_cell,
-            ),
+            Paragraph("Duration from feeder entry to off-take.", table_cell),
         ],
         [
             Paragraph("Average Daily Gain (ADG)", table_cell),
             Paragraph(f"{avg_adg:.1f} grams / day", table_cell),
-            Paragraph("Average daily liveweight accumulation velocity.", table_cell),
+            Paragraph("Daily liveweight gain velocity.", table_cell),
         ],
         [
             Paragraph("Average Total Weight Gain", table_cell),
             Paragraph(f"{avg_gain:.1f} kg / head", table_cell),
-            Paragraph("Net weight added during the finishing cycle.", table_cell),
+            Paragraph("Net weight added during finishing.", table_cell),
         ],
         [
             Paragraph("Average Feed Cost per Kg Gained", table_cell),
-            Paragraph(f"${avg_cost_gain:,.2f} / kg", table_cell),
-            Paragraph("Direct feed expenditure required per kg of growth.", table_cell),
+            Paragraph(f"{avg_cost_gain:,.2f} EGP / kg", table_cell),
+            Paragraph("Direct feed cost per kg of gain.", table_cell),
         ],
     ]
-    t1 = Table(kpi_data, colWidths=[170, 130, 240])
+    t1 = Table(kpi_data, colWidths=[170, 140, 230], repeatRows=1)
     t1.setStyle(
         TableStyle(
             [
@@ -202,7 +204,6 @@ def generate_timing_report():
     story.append(t1)
     story.append(Spacer(1, 8))
 
-    # Detailed Complete Table (All Records)
     story.append(
         Paragraph(
             "2. Complete Finishing Batch Velocity Breakdown (All Stock Records)",
@@ -218,10 +219,9 @@ def generate_timing_report():
             Paragraph("End Wt", table_header),
             Paragraph("Gain", table_header),
             Paragraph("ADG (g/day)", table_header),
-            Paragraph("Cost/Kg ($)", table_header),
+            Paragraph("Cost/Kg (EGP)", table_header),
         ]
     ]
-
     for _, row in df.iterrows():
         detail_data.append(
             [
@@ -232,11 +232,11 @@ def generate_timing_report():
                 Paragraph(f"{row['end_weight']:.1f}", table_cell),
                 Paragraph(f"{row['total_gain_kg']:.1f}", table_cell),
                 Paragraph(f"{row['adg_grams_per_day']:.1f}", table_cell),
-                Paragraph(f"${row['feed_cost_per_kg_gain']:,.2f}", table_cell),
+                Paragraph(f"{row['feed_cost_per_kg_gain']:,.2f} EGP", table_cell),
             ]
         )
 
-    t2 = Table(detail_data, colWidths=[45, 75, 45, 65, 65, 55, 75, 85], repeatRows=1)
+    t2 = Table(detail_data, colWidths=[45, 72, 42, 62, 62, 52, 72, 100], repeatRows=1)
     t2.setStyle(
         TableStyle(
             [
@@ -256,32 +256,31 @@ def generate_timing_report():
     story.append(t2)
     story.append(Spacer(1, 8))
 
-    # Strategic Takeaways
     story.append(
         Paragraph("3. Strategic Off-Take Timing Recommendations", heading_style)
     )
     story.append(
         Paragraph(
-            "• <b>Target Finishing Window:</b> Optimal market off-take occurs around 90 to 110 days on feed when finishing lambs reach peak muscle maturity before daily feed conversion efficiency flattens.",
+            "• <b>Target Finishing Window:</b> Evaluate off-take around 90–110 DOF before marginal feed efficiency flattens.",
             body_style,
         )
     )
     story.append(
         Paragraph(
-            "• <b>Avoid Diminishing Returns:</b> Holding animals past 120+ days increases total feed burn without generating proportional market value gains.",
+            "• <b>Audit Weight Outliers:</b> Verify anomalous DOF or negative-gain rows in Page 6 (weight_logs) before closing batches.",
             body_style,
         )
     )
     story.append(
         Paragraph(
-            "• <b>Market Synchronization:</b> Coordinate batch slaughter dates with high-demand market pricing windows to maximize total net margin per head.",
+            "• <b>Align Ration Costs:</b> Keep Page 5 monthly ration plans synced with live feed_ingredients prices (Barley locked at 19.00 EGP/kg).",
             body_style,
         )
     )
 
     doc.build(story)
     print(
-        f"✅ Successfully generated complete multi-page PDF as '{pdf_filename}' from live Supabase data!"
+        f"Successfully generated complete multi-page PDF as '{pdf_filename}' from live Supabase data!"
     )
 
 

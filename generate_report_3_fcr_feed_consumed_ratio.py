@@ -16,7 +16,7 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 
 def get_db_connection():
-    """Connects directly to your live Supabase database using Streamlit secrets."""
+    """Connects directly to the live Supabase database using Streamlit secrets."""
     secrets_path = os.path.join(".streamlit", "secrets.toml")
     if not os.path.exists(secrets_path):
         secrets_path = os.path.join("..", ".streamlit", "secrets.toml")
@@ -31,25 +31,54 @@ def get_db_connection():
 
 
 def generate_fcr_report():
-    print("🔌 Connecting to live Supabase database for FCR analysis...")
+    print("Connecting to live Supabase database for FCR analysis...")
     conn = get_db_connection()
 
     try:
-        # Query our FCR view from Supabase
         query = "SELECT * FROM view_fcr_efficiency;"
-        df = pd.read_sql(query, conn)  # type: ignore
+        df_raw = pd.read_sql(query, conn)  # type: ignore
     finally:
         conn.close()
 
-    if df.empty:
-        print("⚠️ Warning: No data returned from view_fcr_efficiency.")
+    if df_raw.empty:
+        print("Warning: No data returned from view_fcr_efficiency.")
         return
 
-    # Calculate overall summary statistics
+    # Safely coerce numeric fields
+    num_cols = [
+        "starting_weight",
+        "ending_weight",
+        "total_weight_gain_kg",
+        "total_feed_consumed_kg",
+        "feed_conversion_ratio",
+        "cost_per_kg_gained",
+    ]
+    for col in num_cols:
+        if col in df_raw.columns:
+            df_raw[col] = pd.to_numeric(df_raw[col], errors="coerce")
+
+    # Separate baseline / zero-consumption or non-positive gain rows
+    valid_mask = (
+        (df_raw["total_feed_consumed_kg"].fillna(0) > 0)
+        & (df_raw["total_weight_gain_kg"].fillna(0) > 0)
+        & df_raw["feed_conversion_ratio"].notna()
+    )
+
+    df = df_raw[valid_mask].copy()
+    excluded_count = len(df_raw) - len(df)
+
+    if df.empty:
+        print("Warning: All rows were excluded as baseline/zero-gain records.")
+        return
+
+    # Calculate overall summary statistics on valid finishing records only
     avg_fcr = float(df["feed_conversion_ratio"].mean())
     avg_cost_per_kg = float(df["cost_per_kg_gained"].mean())
     avg_weight_gain = float(df["total_weight_gain_kg"].mean())
     total_animals = len(df)
+
+    # Sort best-to-worst FCR for the sample table
+    df = df.sort_values(by="feed_conversion_ratio", ascending=True)
 
     # PDF Generation Setup
     pdf_filename = "Report_3_Feed_Conversion_Efficiency.pdf"
@@ -118,7 +147,7 @@ def generate_fcr_report():
             title_style,
         ),
         Paragraph(
-            "Live Supabase Database Analysis | Livestock Nutritional Efficiency & Finishing Performance",
+            "Live Supabase Database Analysis (EGP) | Baseline Stocktakes Excluded | Finishing Performance",
             subtitle_style,
         ),
         HRFlowable(
@@ -131,8 +160,8 @@ def generate_fcr_report():
     story.append(
         Paragraph(
             "Feed Conversion Ratio (FCR) measures how efficiently fattening stock converts feed intake into live body weight. "
-            "Because feed accounts for the majority of fattening expenses, tracking FCR and cost-per-kg gained ensures that finishing operations "
-            "remain cost-effective and profitable.",
+            "All currency figures are standardized in Egyptian Pounds (EGP), and baseline/zero-consumption weight logs "
+            f"({excluded_count} record(s)) have been excluded so initial stocktakes do not distort average FCR metrics.",
             body_style,
         )
     )
@@ -145,9 +174,12 @@ def generate_fcr_report():
             Paragraph("Operational Implication", table_header),
         ],
         [
-            Paragraph("Total Evaluated Fattening Head", table_cell),
+            Paragraph("Evaluated Valid Finishing Head", table_cell),
             Paragraph(f"{total_animals} animals", table_cell),
-            Paragraph("Sample size of completed finishing batches.", table_cell),
+            Paragraph(
+                f"Active finishing records ({excluded_count} baseline/zero-gain rows excluded).",
+                table_cell,
+            ),
         ],
         [
             Paragraph("Average Total Weight Gain", table_cell),
@@ -165,13 +197,13 @@ def generate_fcr_report():
         ],
         [
             Paragraph("Average Cost per Kg Gained", table_cell),
-            Paragraph(f"${avg_cost_per_kg:,.2f} / kg gain", table_cell),
+            Paragraph(f"{avg_cost_per_kg:,.2f} EGP / kg gain", table_cell),
             Paragraph(
                 "Direct feed cost incurred to produce 1 kg of live weight.", table_cell
             ),
         ],
     ]
-    t1 = Table(kpi_data, colWidths=[150, 130, 260])
+    t1 = Table(kpi_data, colWidths=[150, 140, 250], repeatRows=1)
     t1.setStyle(
         TableStyle(
             [
@@ -191,10 +223,10 @@ def generate_fcr_report():
     story.append(t1)
     story.append(Spacer(1, 8))
 
-    # Animal Level Performance Table (Top 15 for brevity)
+    # Animal Level Performance Table (Top 15 best FCR)
     story.append(
         Paragraph(
-            "2. Sample Individual Animal Performance (Top Finished Stock)",
+            "2. Sample Individual Animal Performance (Top 15 by FCR)",
             heading_style,
         )
     )
@@ -207,7 +239,7 @@ def generate_fcr_report():
             Paragraph("Gain (kg)", table_header),
             Paragraph("Feed Used (kg)", table_header),
             Paragraph("FCR", table_header),
-            Paragraph("Cost / Kg ($)", table_header),
+            Paragraph("Cost / Kg (EGP)", table_header),
         ]
     ]
 
@@ -221,11 +253,11 @@ def generate_fcr_report():
                 Paragraph(f"{row['total_weight_gain_kg']:.1f}", table_cell),
                 Paragraph(f"{row['total_feed_consumed_kg']:.1f}", table_cell),
                 Paragraph(f"{row['feed_conversion_ratio']:.2f}", table_cell),
-                Paragraph(f"${row['cost_per_kg_gained']:,.2f}", table_cell),
+                Paragraph(f"{row['cost_per_kg_gained']:,.2f} EGP", table_cell),
             ]
         )
 
-    t2 = Table(detail_data, colWidths=[45, 75, 70, 70, 65, 80, 50, 85])
+    t2 = Table(detail_data, colWidths=[45, 75, 68, 68, 62, 78, 48, 96], repeatRows=1)
     t2.setStyle(
         TableStyle(
             [
@@ -249,25 +281,25 @@ def generate_fcr_report():
     story.append(Paragraph("3. Strategic Nutritional Recommendations", heading_style))
     story.append(
         Paragraph(
-            "• <b>Monitor Outliers:</b> Animals with high FCR ratios indicate inefficient feed conversion or potential health bottlenecks that require veterinary checkups.",
+            "• <b>Monitor High-FCR Outliers:</b> Review animals with elevated FCR in Page 6 (weight_logs) or schedule veterinary checks.",
             body_style,
         )
     )
     story.append(
         Paragraph(
-            "• <b>Ingredient Cost Impact:</b> With feed mix costs averaging $13.21/kg, managing daily ration distribution strictly according to `feeding_standards` protects profit margins.",
+            "• <b>Align with Live Feed Prices (Page 5):</b> Ensure monthly ration plans reflect live unit costs in feed_ingredients (with Barley locked at 19.00 EGP/kg) and active ration-eligible counts.",
             body_style,
         )
     )
     story.append(
         Paragraph(
-            "• <b>Optimal End-Point Timing:</b> Sell animals promptly once they reach target market weight, as holding them past peak FCR efficiency increases feed costs without proportional weight gains.",
+            "• <b>Optimal Market Timing:</b> Off-take fattening stock promptly at target market weight before marginal feed conversion efficiency declines.",
             body_style,
         )
     )
 
     doc.build(story)
-    print(f"✅ Successfully generated {pdf_filename} from live Supabase data!")
+    print(f"Successfully generated {pdf_filename} from live Supabase data!")
 
 
 if __name__ == "__main__":

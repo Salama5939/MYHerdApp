@@ -48,25 +48,6 @@ def safe_float(val) -> float:
         return 0.0
 
 
-def safe_comment(val) -> str:
-    if val is None or pd.isna(val):
-        return ""
-    text = str(val).strip()
-    return "" if text.lower() == "nan" else text
-
-
-def safe_date_str(val, fallback_date: date) -> str:
-    try:
-        if val is None or pd.isna(val) or str(val).strip() == "":
-            return fallback_date.isoformat()
-        parsed = pd.to_datetime(val, errors="coerce")
-        if pd.isna(parsed):
-            return fallback_date.isoformat()
-        return parsed.strftime("%Y-%m-%d")
-    except Exception:
-        return fallback_date.isoformat()
-
-
 def normalize_category(val) -> str:
     text = str(val).strip() if pd.notna(val) else ""
     if text == "Ewe":
@@ -111,20 +92,13 @@ def extract_date_from_text(text_val) -> date | None:
     return None
 
 
-def load_monthly_schedules() -> pd.DataFrame:
-    try:
-        res = db.execute_custom_query(
-            """
-        SELECT effective_month, category, weight_tier,
-               daily_ration_kg, calculated_mix_cost_per_kg
-        FROM public.monthly_feed_schedules
-        ORDER BY effective_month DESC, category, weight_tier;
-        """,
-            is_select=True,
-        )
-        return res if isinstance(res, pd.DataFrame) else pd.DataFrame()
-    except Exception:
-        return pd.DataFrame()
+def load_ration_summary() -> pd.DataFrame:
+    """Loads combined daily ration summary from public.view_daily_ration_summary."""
+    df = db.fetch_daily_ration_summary()
+    if df is not None and not df.empty and "category" in df.columns:
+        df = df.copy()
+        df["category"] = df["category"].apply(normalize_category)
+    return df if df is not None else pd.DataFrame()
 
 
 def get_latest_prior_weighing(
@@ -174,39 +148,65 @@ def get_latest_prior_weighing(
     )
 
 
-def lookup_exact_schedule(
-    df_schedules: pd.DataFrame, sched_month: str, weight_tier: str
+def lookup_exact_ration_summary(
+    df_ration: pd.DataFrame,
+    sched_month: str,
+    category: str,
+    weight_tier: str,
 ) -> tuple[bool, float, float]:
-    """Returns (found_valid, daily_ration_kg, mix_cost_per_kg) for exact month + tier."""
-    if df_schedules is None or df_schedules.empty:
+    """
+    Returns (found_valid, total_daily_kg_head, blended_cost_per_kg_egp)
+    from public.view_daily_ration_summary.
+    """
+    if df_ration is None or df_ration.empty:
         return False, 0.0, 0.0
 
-    matched = df_schedules[
-        (df_schedules["effective_month"].astype(str).str.strip() == sched_month)
-        & (
-            df_schedules["category"].astype(str).str.strip().apply(normalize_category)
-            == "Fattening"
-        )
-        & (df_schedules["weight_tier"].astype(str).str.strip() == weight_tier)
+    cat_norm = normalize_category(category) or "Fattening"
+    month_df = df_ration[
+        df_ration["schedule_month"].astype(str).str.strip() == sched_month
     ]
+    if month_df.empty:
+        return False, 0.0, 0.0
+
+    matched = pd.DataFrame()
+    if cat_norm == "Fattening":
+        matched = month_df[
+            (month_df["recipe_type"].astype(str).str.strip() == "Fattening")
+            & (month_df["weight_tier"].astype(str).str.strip() == weight_tier)
+        ]
+    else:
+        matched = month_df[
+            (month_df["recipe_type"].astype(str).str.strip() == "General Herd")
+            & (
+                month_df["category"].astype(str).str.strip().apply(normalize_category)
+                == cat_norm
+            )
+        ]
+        if matched.empty:
+            matched = month_df[
+                (month_df["recipe_type"].astype(str).str.strip() == "General Herd")
+                & (month_df["weight_tier"].astype(str).str.strip() == "ALL")
+            ]
+
     if matched.empty:
         return False, 0.0, 0.0
 
     row = matched.iloc[0]
-    daily_ration = safe_float(row.get("daily_ration_kg", 0.0))
-    mix_cost_per_kg = safe_float(row.get("calculated_mix_cost_per_kg", 0.0))
-    is_valid = daily_ration > 0.0 and mix_cost_per_kg > 0.0
+    daily_ration = safe_float(row.get("total_daily_kg_head", 0.0))
+    mix_cost_per_kg = safe_float(row.get("blended_cost_per_kg_egp", 0.0))
+    is_valid = daily_ration > 0.0
     return is_valid, daily_ration, mix_cost_per_kg
 
 
 def compute_strict_schedule_feed(
     df_weights_sorted: pd.DataFrame,
-    df_schedules: pd.DataFrame,
+    df_ration: pd.DataFrame,
     tag_no: str,
     weigh_date_val: date,
+    category: str = "Fattening",
     fallback_weight_kg: float = 0.0,
 ) -> dict:
-    """Calculates feed_consumed_kg and feed_cost strictly from exact monthly_feed_schedules."""
+    """Calculates feed_consumed_kg and feed_cost from public.view_daily_ration_summary."""
     prev_date, prev_weight, latest_any_weight = get_latest_prior_weighing(
         df_weights_sorted, tag_no, weigh_date_val
     )
@@ -230,8 +230,8 @@ def compute_strict_schedule_feed(
     weight_tier = classify_fattening_weight(tier_weight)
     sched_month = weigh_date_val.strftime("%Y-%m")
 
-    has_valid_schedule, daily_ration, mix_cost_per_kg = lookup_exact_schedule(
-        df_schedules, sched_month, weight_tier
+    has_valid_schedule, daily_ration, mix_cost_per_kg = lookup_exact_ration_summary(
+        df_ration, sched_month, category, weight_tier
     )
 
     feed_consumed_kg = round(days_elapsed * daily_ration, 2)
@@ -255,7 +255,7 @@ def compute_strict_schedule_feed(
 def build_historical_summary_df(
     hist_logs_df: pd.DataFrame,
     df_herd: pd.DataFrame,
-    df_schedules: pd.DataFrame,
+    df_ration: pd.DataFrame,
 ) -> pd.DataFrame:
     """Builds per-tag historical summary from start date to slaughter/exit/last date."""
     if hist_logs_df is None or hist_logs_df.empty:
@@ -321,7 +321,6 @@ def build_historical_summary_df(
             else None
         )
 
-        # Resolve Slaughter / Exit Date from herd.sale_date, herd.comments, or weight_logs.comments
         h_info = herd_lookup.get(t_str, {})
         status_str = (
             str(h_info.get("status", "Historical")).strip()
@@ -369,8 +368,6 @@ def build_historical_summary_df(
             round((total_gained / total_days) * 1000.0, 1) if total_days > 0 else 0.0
         )
 
-        # Sum stored feed/cost from weight_logs, plus schedule-derived feed/cost if stored is 0
-        # or for trailing days between last_weigh_dt and effective_end_dt (slaughter/exit date)
         stored_feed_kg = float(g["f_kg_num"].sum())
         stored_feed_cost = float(g["f_cost_num"].sum())
 
@@ -379,8 +376,11 @@ def build_historical_summary_df(
 
         if total_feed_kg <= 0.0 and total_days > 0 and effective_end_dt is not None:
             tier = classify_fattening_weight(start_w)
-            _, daily_r, mix_c = lookup_exact_schedule(
-                df_schedules, effective_end_dt.strftime("%Y-%m"), tier
+            _, daily_r, mix_c = lookup_exact_ration_summary(
+                df_ration,
+                effective_end_dt.strftime("%Y-%m"),
+                cat_str or "Fattening",
+                tier,
             )
             if daily_r > 0.0:
                 total_feed_kg = round(total_days * daily_r, 2)
@@ -392,8 +392,11 @@ def build_historical_summary_df(
         ):
             extra_days = (effective_end_dt - last_weigh_dt).days
             tier = classify_fattening_weight(last_w)
-            _, daily_r, mix_c = lookup_exact_schedule(
-                df_schedules, effective_end_dt.strftime("%Y-%m"), tier
+            _, daily_r, mix_c = lookup_exact_ration_summary(
+                df_ration,
+                effective_end_dt.strftime("%Y-%m"),
+                cat_str or "Fattening",
+                tier,
             )
             if extra_days > 0 and daily_r > 0.0:
                 extra_kg = round(extra_days * daily_r, 2)
@@ -456,7 +459,7 @@ with col_h3:
 st.markdown("---")
 
 # ===================================================
-# 🌾 FETCH HERD, WEIGHT LOG & SCHEDULE DATA
+# 🌾 FETCH HERD, WEIGHT LOG & RATION SUMMARY DATA
 # ===================================================
 try:
     df_herd = db.get_table_data("herd")
@@ -528,7 +531,7 @@ else:
         ]
     )
 
-df_schedules = load_monthly_schedules()
+df_ration_summary = load_ration_summary()
 
 active_logs_df = prepared_df[
     prepared_df["tag_no"].isin(active_fattening_set)
@@ -555,9 +558,6 @@ tab_active, tab_hist = st.tabs(
     ]
 )
 
-# ---------------------------------------------------
-# TAB 1: ACTIVE FATTENING ENTRY + ACTIVE DASHBOARD & TABLE
-# ---------------------------------------------------
 with tab_active:
     st.subheader(
         "⚖️ Add New Weight Entry (Active/Healthy Fattening)"
@@ -567,14 +567,9 @@ with tab_active:
 
     if not active_fattening_tags:
         st.warning(
-            (
-                "⚠️ No Active/Healthy Fattening animals found in the herd registry."
-                if not is_arabic
-                else (
-                    "⚠️ لم يتم العثور على حيوانات تسمين بحالة (Active/Healthy) في"
-                    " سجل القطيع."
-                )
-            )
+            "⚠️ No Active/Healthy Fattening animals found in the herd registry."
+            if not is_arabic
+            else "⚠️ لم يتم العثور على حيوانات تسمين بحالة (Active/Healthy) في سجل القطيع."
         )
     else:
         c_top1, c_top2, c_top3 = st.columns(3)
@@ -603,9 +598,10 @@ with tab_active:
 
         calc_info = compute_strict_schedule_feed(
             df_weights_sorted=prepared_df,
-            df_schedules=df_schedules,
+            df_ration=df_ration_summary,
             tag_no=str(selected_fat_tag),
             weigh_date_val=weigh_date_val,
+            category="Fattening",
         )
 
         prev_date_str = (
@@ -618,7 +614,7 @@ with tab_active:
                 f"Schedule Month: **{calc_info['sched_month']}** | Weight Tier:"
                 f" **{calc_info['weight_tier']}** | Previous Weighing:"
                 f" **{prev_date_str}** | Interval: **{calc_info['days_elapsed']}** day(s)"
-                f" | Ration: **{calc_info['daily_ration']:.2f} kg/day** | Mix Cost:"
+                f" | Ration: **{calc_info['daily_ration']:.2f} kg/day** | Blended Cost:"
                 f" **{calc_info['mix_cost_per_kg']:.2f}/kg**"
                 if not is_arabic
                 else (
@@ -636,41 +632,33 @@ with tab_active:
             calc_info["prev_date"] is None or not calc_info["has_valid_weight"]
         )
 
-        if missing_schedule_triggered or missing_weight_history_triggered:
+        if missing_schedule_triggered:
             st.warning(
                 (
-                    "⚠️ **Schedule Warning:** No valid monthly schedule (daily"
-                    " ration and mix cost greater than 0) found for **Fattening**,"
-                    f" month **{calc_info['sched_month']}**, weight tier"
-                    f" **{calc_info['weight_tier']}**. Enter it in **Page 5 (Feed"
-                    " Inventory Controller) → Tab 5 (Monthly & Weight Recipes)**."
+                    "⚠️ **Schedule Warning:** No saved ration plan found in"
+                    " `view_daily_ration_summary` for **Fattening**, month"
+                    f" **{calc_info['sched_month']}**, tier"
+                    f" **{calc_info['weight_tier']}**. Add it in **Page 5 → Tab 5**."
                     if not is_arabic
                     else (
-                        "⚠️ **تنبيه الجدول الشهري:** لا يوجد جدول شهري صالح (الوجبة"
-                        " اليومية وتكلفة الخلطة أكبر من صفر) لفئة **التسمين**، شهر"
-                        f" **{calc_info['sched_month']}**، شريحة الوزن"
-                        f" **{calc_info['weight_tier']}**. أدخلها في **صفحة 5 (إدارة"
-                        " المخزون والأعلاف) ← تبويب 5 (خلطات الشهور وأوزان"
-                        " التسمين)**."
+                        "⚠️ **تنبيه الجدول الشهري:** لا توجد خطة تغذية محفوظة في"
+                        " `view_daily_ration_summary` لفئة **التسمين**، شهر"
+                        f" **{calc_info['sched_month']}**، شريحة"
+                        f" **{calc_info['weight_tier']}**."
                     )
                 )
             )
+        if missing_weight_history_triggered:
             st.warning(
                 (
                     "⚠️ **Weighing History Warning:** No prior weighing date or valid"
                     f" weight found for Tag **#{selected_fat_tag}** on or before"
-                    f" **{weigh_date_val.isoformat()}** (tier currently evaluated as"
-                    f" **{calc_info['weight_tier']}**, interval"
-                    f" **{calc_info['days_elapsed']}** day(s)). Record prior weight"
-                    " in **Page 4 (Growth Performance Logs)** if needed."
+                    f" **{weigh_date_val.isoformat()}**."
                     if not is_arabic
                     else (
                         "⚠️ **تنبيه سجل الأوزان:** لا يوجد تاريخ وزنة سابقة أو وزن"
                         f" صالح للرقم **#{selected_fat_tag}** في أو قبل"
-                        f" **{weigh_date_val.isoformat()}** (الشريحة الحالية"
-                        f" **{calc_info['weight_tier']}**، المدة"
-                        f" **{calc_info['days_elapsed']}** يوم). سجل الوزن السابق في"
-                        " **صفحة 4 (سجلات النمو والأداء)** إذا لزم الأمر."
+                        f" **{weigh_date_val.isoformat()}**."
                     )
                 )
             )
@@ -694,9 +682,7 @@ with tab_active:
                     (
                         "Feed Consumed Since Last Weighing (kg) [Auto / Read-Only]:"
                         if not is_arabic
-                        else (
-                            "العلف المستهلك منذ آخر وزنة (كجم) [تلقائي / للقراءة فقط]:"
-                        )
+                        else "العلف المستهلك منذ آخر وزنة (كجم) [تلقائي / للقراءة فقط]:"
                     ),
                     value=float(calc_info["feed_consumed_kg"]),
                     format="%.2f",
@@ -724,19 +710,7 @@ with tab_active:
             )
 
             if submit_weight:
-                if save_blocked:
-                    st.error(
-                        (
-                            "Save Blocked: Missing or zero monthly schedule in **Page 5"
-                            " → Tab 5 (Monthly & Weight Recipes)**."
-                            if not is_arabic
-                            else (
-                                "تم منع الحفظ: الجدول الشهري مفقود أو صفري في **صفحة 5"
-                                " ← تبويب 5 (خلطات الشهور وأوزان التسمين)**."
-                            )
-                        )
-                    )
-                elif float(new_weight_kg) <= 0.0:
+                if float(new_weight_kg) <= 0.0:
                     st.error(
                         "Validation Error: Weight (kg) must be greater than zero."
                         if not is_arabic
@@ -754,19 +728,7 @@ with tab_active:
                             entry_date_val.isoformat(),
                         )
                         st.success(
-                            (
-                                f"Saved weight ({new_weight_kg:.2f} kg) for Fattening Tag"
-                                f" #{selected_fat_tag} | Feed:"
-                                f" {calc_info['feed_consumed_kg']:.2f} kg | Cost:"
-                                f" {calc_info['feed_cost']:.2f}."
-                                if not is_arabic
-                                else (
-                                    f"تم حفظ الوزن ({new_weight_kg:.2f} كجم) لرقم الأذن"
-                                    f" #{selected_fat_tag} | العلف:"
-                                    f" {calc_info['feed_consumed_kg']:.2f} كجم | التكلفة:"
-                                    f" {calc_info['feed_cost']:.2f}."
-                                )
-                            )
+                            f"Saved weight ({new_weight_kg:.2f} kg) for Tag #{selected_fat_tag} | Feed: {calc_info['feed_consumed_kg']:.2f} kg | Cost: {calc_info['feed_cost']:.2f}."
                         )
                         try:
                             db.get_table_data.clear()
@@ -774,17 +736,7 @@ with tab_active:
                             pass
                         st.rerun()
                     except Exception as e:
-                        st.error(
-                            (
-                                "Database Error: Could not save weight record. Details:"
-                                f" {e}"
-                                if not is_arabic
-                                else (
-                                    "خطأ في قاعدة البيانات: تعذر حفظ سجل الوزن. التفاصيل:"
-                                    f" {e}"
-                                )
-                            )
-                        )
+                        st.error(f"Database Error: {e}")
 
     st.markdown("---")
     st.subheader(
@@ -819,20 +771,16 @@ with tab_active:
         )
 
         a1, a2, a3, a4 = st.columns(4)
-        a1.metric(
-            "Active Weighing Records" if not is_arabic else "سجلات التسمين النشط",
-            len(act_view),
-        )
+        a1.metric("Active Weighing Records", len(act_view))
         a2.metric(
-            "Latest Weight (kg)" if not is_arabic else "آخر وزن (كجم)",
-            f"{safe_float(act_view.iloc[-1]['weight_kg']):,.2f}",
+            "Latest Weight (kg)", f"{safe_float(act_view.iloc[-1]['weight_kg']):,.2f}"
         )
         a3.metric(
-            "Feed Consumed (kg)" if not is_arabic else "العلف المستهلك (كجم)",
+            "Feed Consumed (kg)",
             f"{pd.to_numeric(act_view['feed_consumed_since_last_kg'], errors='coerce').fillna(0.0).sum():,.2f}",
         )
         a4.metric(
-            "Total Feed Cost (EGP)" if not is_arabic else "إجمالي تكلفة العلف",
+            "Total Feed Cost (EGP)",
             f"{pd.to_numeric(act_view['feed_cost'], errors='coerce').fillna(0.0).sum():,.2f}",
         )
 
@@ -846,136 +794,34 @@ with tab_active:
                     x="weigh_date",
                     y="weight_kg",
                     markers=True,
-                    title=(
-                        f"Active Fattening Weight Progression — Tag #{sel_act_tag}"
-                        if not is_arabic
-                        else f"تطور وزن التسمين النشط — رقم الأذن #{sel_act_tag}"
-                    ),
+                    title=f"Active Fattening Weight Progression — Tag #{sel_act_tag}",
                 )
                 st.plotly_chart(fig_act, width="stretch")
 
         st.dataframe(act_view, width="stretch", hide_index=True)
 
-# ---------------------------------------------------
-# TAB 2: HISTORICAL DATA DASHBOARD + SUMMARY & AUDIT LOG TABLE
-# ---------------------------------------------------
 with tab_hist:
     st.subheader(
         "📜 Historical Growth & Slaughter/Exit Summary Dashboard"
         if not is_arabic
         else "📜 لوحة ملخص النمو التاريخي وبيانات الذبح / الخروج"
     )
-
     hist_summary_df = build_historical_summary_df(
-        historical_logs_df, df_herd, df_schedules
+        historical_logs_df, df_herd, df_ration_summary
     )
-
     if historical_logs_df.empty:
-        st.info(
-            "No historical weight logs found outside Active/Healthy Fattening."
-            if not is_arabic
-            else "لا توجد سجلات أوزان تاريخية خارج التسمين النشط."
-        )
+        st.info("No historical weight logs found outside Active/Healthy Fattening.")
     else:
-        # Dashboard KPI Header for Historical Cohort
-        h_tags_cnt = len(hist_summary_df)
-        h_tot_gain = (
-            float(hist_summary_df["Total Gained (kg)"].sum())
-            if not hist_summary_df.empty
-            else 0.0
-        )
-        h_avg_adg = (
-            float(hist_summary_df["Avg Gain (g/day)"].mean())
-            if not hist_summary_df.empty
-            else 0.0
-        )
-        h_tot_feed = (
-            float(hist_summary_df["Total Feed Consumed (kg)"].sum())
-            if not hist_summary_df.empty
-            else 0.0
-        )
-        h_tot_cost = (
-            float(hist_summary_df["Total Feeding Cost (EGP)"].sum())
-            if not hist_summary_df.empty
-            else 0.0
-        )
-
-        hk1, hk2, hk3, hk4, hk5 = st.columns(5)
-        hk1.metric(
-            "Historical Tags" if not is_arabic else "الأكواد التاريخية",
-            h_tags_cnt,
-        )
-        hk2.metric(
-            "Total Weight Gained (kg)" if not is_arabic else "إجمالي الزيادة (كجم)",
-            f"{h_tot_gain:,.2f}",
-        )
-        hk3.metric(
-            "Avg Daily Gain (g/day)" if not is_arabic else "متوسط الزيادة اليومية",
-            f"{h_avg_adg:,.1f}",
-        )
-        hk4.metric(
-            "Total Feed Consumed (kg)" if not is_arabic else "إجمالي العلف (كجم)",
-            f"{h_tot_feed:,.2f}",
-        )
-        hk5.metric(
-            "Total Feeding Cost (EGP)" if not is_arabic else "إجمالي تكلفة العلف",
-            f"{h_tot_cost:,.2f}",
-        )
-
-        st.markdown("---")
-        st.subheader(
-            "📋 Historical Cohort Performance Summary (Start to Slaughter/Exit)"
-            if not is_arabic
-            else "📋 ملخص أداء القطيع التاريخي (من البداية حتى الذبح / الخروج)"
-        )
-
         if not hist_summary_df.empty:
-            disp_hist_summary = hist_summary_df.copy()
-            if is_arabic:
-                disp_hist_summary = disp_hist_summary.rename(
-                    columns={
-                        "Tag #": "رقم الأذن",
-                        "Category": "الفئة",
-                        "Status": "الحالة",
-                        "Start Date": "تاريخ البداية",
-                        "Starting Weight (kg)": "الوزن الابتدائي (كجم)",
-                        "Last / Exit Date": "تاريخ النهاية / الذبح",
-                        "Last Weight (kg)": "الوزن النهائي (كجم)",
-                        "Total Days": "إجمالي الأيام",
-                        "Total Gained (kg)": "إجمالي الزيادة (كجم)",
-                        "Avg Gain (kg/day)": "متوسط الزيادة (كجم/يوم)",
-                        "Avg Gain (g/day)": "متوسط الزيادة (جم/يوم)",
-                        "Total Feed Consumed (kg)": "إجمالي العلف المستهلك (كجم)",
-                        "Total Feeding Cost (EGP)": "إجمالي تكلفة التغذية (ج.م)",
-                    }
-                )
-            st.dataframe(disp_hist_summary, width="stretch", hide_index=True)
-
-        st.markdown("---")
-        st.subheader(
-            "📈 Historical Tag Progression & Audit Log Table"
-            if not is_arabic
-            else "📈 تطور الوزن التاريخي وجدول مراجعة السجلات"
-        )
-
+            st.dataframe(hist_summary_df, width="stretch", hide_index=True)
         hist_tag_choices = ["All Historical Tags"] + sorted(
             historical_logs_df["tag_no"].dropna().astype(str).unique().tolist()
         )
         selected_hist_tag = st.selectbox(
-            (
-                "Select Historical Ear Tag for Chart & Audit Filter:"
-                if not is_arabic
-                else "اختر رقم الأذن التاريخي للرسم البياني وتصفية السجلات:"
-            ),
+            "Select Historical Ear Tag:",
             options=hist_tag_choices,
-            format_func=lambda x: (
-                ("جميع الأكواد التاريخية" if x == "All Historical Tags" else x)
-                if is_arabic
-                else x
-            ),
             key="tab2_hist_tag_selector",
         )
-
         hist_view_df = (
             historical_logs_df
             if selected_hist_tag == "All Historical Tags"
@@ -983,31 +829,4 @@ with tab_hist:
                 historical_logs_df["tag_no"].astype(str) == selected_hist_tag
             ].copy()
         )
-
-        if (
-            selected_hist_tag != "All Historical Tags"
-            and "weigh_date" in hist_view_df.columns
-            and "weight_kg" in hist_view_df.columns
-        ):
-            plot_hist_df = hist_view_df.dropna(subset=["weigh_date"]).sort_values(
-                by="weigh_date"
-            )
-            if not plot_hist_df.empty:
-                fig_hist = px.line(
-                    plot_hist_df,
-                    x="weigh_date",
-                    y="weight_kg",
-                    markers=True,
-                    title=(
-                        f"Historical Weight Progression — Tag #{selected_hist_tag}"
-                        if not is_arabic
-                        else f"تطور الوزن التاريخي — رقم الأذن #{selected_hist_tag}"
-                    ),
-                    labels={
-                        "weigh_date": "Weigh Date" if not is_arabic else "تاريخ الوزن",
-                        "weight_kg": "Weight (kg)" if not is_arabic else "الوزن (كجم)",
-                    },
-                )
-                st.plotly_chart(fig_hist, width="stretch")
-
         st.dataframe(hist_view_df, width="stretch", hide_index=True)

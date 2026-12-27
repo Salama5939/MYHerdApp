@@ -1,0 +1,780 @@
+import os
+import sys
+from datetime import date, datetime
+
+import pandas as pd
+import streamlit as st
+
+# ===================================================
+# 📂 PATH MANAGEMENT (BEFORE LOCAL IMPORTS)
+# ===================================================
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(current_dir)
+if parent_dir not in sys.path:
+    sys.path.append(parent_dir)
+
+import database as db
+from translations import TRANSLATIONS, apply_rtl_styling, init_language_state, t
+
+# ===================================================
+# 🖥️ PAGE CONFIGURATION
+# ===================================================
+st.set_page_config(
+    page_title="Data Entry Corrections",
+    page_icon="🛠️",
+    layout="wide",
+)
+
+# ===================================================
+# 🔒 SECURITY & LANGUAGE INITIALIZATION
+# ===================================================
+if "authenticated" not in st.session_state or not st.session_state.get(
+    "authenticated", False
+):
+    st.warning("🔒 Access Denied. Please log in on the main Home Page first.")
+    st.stop()
+
+init_language_state()
+apply_rtl_styling()
+
+is_arabic = st.session_state.get("language", "English") == "العربية (Arabic)"
+ar_dict = TRANSLATIONS.get("العربية (Arabic)", {})
+current_user = st.session_state.get("username", "operator")
+
+# ===================================================
+# 📋 CANONICAL CONSTANTS & HELPERS
+# ===================================================
+PK_MAP = {
+    "herd": "tag_no",
+    "birth_records": "id",
+    "weight_logs": "id",
+    "inventory": "item_name",
+    "inventory_logs": "id",
+}
+
+CANONICAL_CATEGORIES = [
+    "Ewes",
+    "Fattening",
+    "Pregnant",
+    "Permanent Sire",
+    "(Small) (Female)",
+    "(Small) (Male)",
+]
+
+CANONICAL_STATUSES = [
+    "Active/Healthy",
+    "Slaughtered",
+    "Sold",
+    "Died",
+    "LostTag#",
+    "Zakate",
+]
+
+NUMERIC_COLUMNS = {
+    "purchase_price",
+    "sale_price",
+    "lambs_count",
+    "weight_kg",
+    "feed_consumed_since_last_kg",
+    "feed_cost",
+    "quantity_kg",
+    "reorder_level_kg",
+    "cost_per_kg",
+    "quantity_change",
+}
+
+DATE_COLUMNS = {
+    "birth_date",
+    "registration_date",
+    "transfer_date",
+    "purchase_date",
+    "sale_date",
+    "weigh_date",
+    "entry_date",
+    "received_date",
+}
+
+BOOL_INT_COLUMNS = {
+    "ledger_synced",
+    "bridge_synced",
+    "is_active",
+}
+
+
+def normalize_category(val) -> str:
+    text = str(val).strip() if pd.notna(val) else ""
+    if text == "Ewe":
+        return "Ewes"
+    if text in (
+        "(Small) - (Female))",
+        "(Small) - (Female)",
+        "Small - Female",
+        "Small-Female",
+    ):
+        return "(Small) (Female)"
+    if text in ("(Small) - (Male)", "Small - Male", "Small-Male"):
+        return "(Small) (Male)"
+    return text
+
+
+def localize_category(cat_code: str) -> str:
+    if not is_arabic:
+        return cat_code
+    mapping = {
+        "Fattening": "تسمين",
+        "Ewes": "نعاج",
+        "Pregnant": "حامل",
+        "Permanent Sire": "كبش رئيسي",
+        "(Small) (Female)": "صغير - أنثى",
+        "(Small) (Male)": "صغير - ذكر",
+    }
+    return mapping.get(cat_code, ar_dict.get(cat_code, cat_code))
+
+
+def clear_table_cache():
+    try:
+        db.get_table_data.clear()
+    except Exception:
+        pass
+
+
+def ensure_correction_audit_table():
+    ddl = """
+    CREATE TABLE IF NOT EXISTS public.correction_audit_logs (
+        id SERIAL PRIMARY KEY,
+        corrected_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        corrected_by TEXT NOT NULL DEFAULT 'operator',
+        action_type TEXT NOT NULL,
+        target_table TEXT NOT NULL,
+        record_pk TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        column_name TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT,
+        reason_notes TEXT
+    );
+    """
+    try:
+        db.execute_custom_query(ddl, is_select=False)
+    except Exception:
+        pass
+
+
+def log_correction_audit(
+    action_type: str,
+    target_table: str,
+    record_pk: str,
+    record_id: str,
+    column_name: str,
+    old_value,
+    new_value,
+    reason_notes: str = "",
+):
+    ensure_correction_audit_table()
+    old_str = "" if old_value is None or pd.isna(old_value) else str(old_value)
+    new_str = "" if new_value is None or pd.isna(new_value) else str(new_value)
+    note_clean = (reason_notes or "").strip()
+
+    try:
+        db.execute_custom_query(
+            """
+            INSERT INTO public.correction_audit_logs (
+                corrected_at, corrected_by, action_type, target_table,
+                record_pk, record_id, column_name, old_value, new_value, reason_notes
+            )
+            VALUES (NOW(), %s, %s, %s, %s, %s, %s, %s, %s, %s);
+            """,
+            (
+                str(current_user),
+                str(action_type),
+                str(target_table),
+                str(record_pk),
+                str(record_id),
+                str(column_name),
+                old_str,
+                new_str,
+                note_clean,
+            ),
+            is_select=False,
+        )
+    except Exception as e:
+        st.warning(f"Audit log insert note: {e}")
+
+    try:
+        if hasattr(db, "log_system_activity"):
+            db.log_system_activity(
+                username=str(current_user),
+                action_type=str(action_type),
+                target_table=str(target_table),
+                record_identifier=f"{record_pk}={record_id} ({column_name})",
+                context_details=f"Old='{old_str}' -> New='{new_str}' | {note_clean}",
+            )
+    except Exception:
+        pass
+
+
+def load_correction_audit_logs(limit: int = 100) -> pd.DataFrame:
+    ensure_correction_audit_table()
+    try:
+        df_aud = db.execute_custom_query(
+            f"SELECT * FROM public.correction_audit_logs ORDER BY id DESC LIMIT {int(limit)};",
+            is_select=True,
+        )
+        return df_aud if isinstance(df_aud, pd.DataFrame) else pd.DataFrame()
+    except Exception:
+        return pd.DataFrame()
+
+
+def parse_date_safe(val) -> date:
+    if val is not None and pd.notna(val) and str(val).strip() != "":
+        dt = pd.to_datetime(val, errors="coerce")
+        if pd.notna(dt):
+            return dt.date()
+    return date.today()
+
+
+def parse_float_safe(val, default: float = 0.0) -> float:
+    if val is not None and pd.notna(val) and str(val).strip() != "":
+        num = pd.to_numeric(val, errors="coerce")
+        if pd.notna(num):
+            return float(num)
+    return float(default)
+
+
+# ===================================================
+# 🧭 HEADER & TOP CONTROLS
+# ===================================================
+st.title(t("nav_6"))
+st.caption(
+    "Targeted Data Corrections, Physical Stocktake Reconciliation & Full Audit Trail"
+    if not is_arabic
+    else "تصحيح البيانات المستهدف، تسوية الجرد الفعلي، وسجل المراجعة الكامل"
+)
+
+h_col1, h_col2, h_col3 = st.columns([2, 4, 2])
+with h_col1:
+    db.draw_home_button()
+with h_col3:
+    refresh_lbl = "🔄 Refresh Data" if not is_arabic else "🔄 تحديث البيانات"
+    if st.button(refresh_lbl, width="stretch"):
+        clear_table_cache()
+        st.rerun()
+
+st.markdown("---")
+
+# ===================================================
+# 🗂️ MAIN WORKSPACE TABS
+# ===================================================
+tab_edit, tab_stock, tab_log = st.tabs(
+    [
+        "🎯 Targeted Record Correction" if not is_arabic else "🎯 تصحيح سجل مستهدف",
+        (
+            "⚖️ Physical Stocktake Reconciliation"
+            if not is_arabic
+            else "⚖️ تسوية الجرد الفعلي للمخزون"
+        ),
+        "📜 Correction Audit Log" if not is_arabic else "📜 سجل تتبع التصحيحات",
+    ]
+)
+
+# ===================================================
+# TAB 1: TARGETED RECORD CORRECTION
+# ===================================================
+with tab_edit:
+    table_labels = {
+        "herd": "herd — Herd Registry" if not is_arabic else "herd — سجل القطيع",
+        "birth_records": (
+            "birth_records — Birth Records"
+            if not is_arabic
+            else "birth_records — سجلات الولادة"
+        ),
+        "weight_logs": (
+            "weight_logs — Weighing & Feed Logs"
+            if not is_arabic
+            else "weight_logs — سجلات الأوزان والتغذية"
+        ),
+        "inventory": (
+            "inventory — Feed Warehouse Stock"
+            if not is_arabic
+            else "inventory — أرصدة مخزن الأعلاف"
+        ),
+        "inventory_logs": (
+            "inventory_logs — Stock Movement Ledger"
+            if not is_arabic
+            else "inventory_logs — سجل حركات المخزن"
+        ),
+    }
+
+    table_choice = st.selectbox(
+        "Select Database Table:" if not is_arabic else "اختر جدول قاعدة البيانات:",
+        options=list(PK_MAP.keys()),
+        format_func=lambda x: str(table_labels.get(x) or x),
+        key="corr_table_select",
+    )
+    current_pk = PK_MAP[table_choice]
+
+    try:
+        df = db.get_table_data(table_choice)
+    except Exception as e:
+        st.error(
+            f"Error loading table '{table_choice}': {e}"
+            if not is_arabic
+            else f"خطأ في تحميل الجدول '{table_choice}': {e}"
+        )
+        st.stop()
+
+    if df is None or df.empty:
+        st.info(
+            f"Table '{table_choice}' currently has no records."
+            if not is_arabic
+            else f"الجدول '{table_choice}' لا يحتوي على سجلات حالياً."
+        )
+    else:
+        m1, m2, m3 = st.columns(3)
+        m1.metric(
+            "Total Records" if not is_arabic else "إجمالي السجلات",
+            f"{len(df):,}",
+        )
+        m2.metric(
+            "Primary Key Column" if not is_arabic else "عمود المفتاح الأساسي",
+            current_pk,
+        )
+        active_cnt = (
+            int((df["status"] == "Active/Healthy").sum())
+            if table_choice == "herd" and "status" in df.columns
+            else len(df)
+        )
+        m3.metric(
+            (
+                "Active/Healthy Herd"
+                if (not is_arabic and table_choice == "herd")
+                else (
+                    "القطيع النشط/السليم"
+                    if table_choice == "herd"
+                    else ("Columns" if not is_arabic else "عدد الأعمدة")
+                )
+            ),
+            f"{active_cnt:,}" if table_choice == "herd" else f"{len(df.columns):,}",
+        )
+
+        st.subheader(
+            f"Live Table View: {table_choice}"
+            if not is_arabic
+            else f"عرض الجدول المباشر: {table_choice}"
+        )
+        st.dataframe(df, width="stretch", hide_index=True)
+
+        st.markdown("---")
+        st.subheader(
+            "Edit or Delete a Specific Record"
+            if not is_arabic
+            else "تعديل أو حذف سجل محدد"
+        )
+
+        record_id_list = df[current_pk].astype(str).tolist()
+        editable_columns = [c for c in df.columns if c != current_pk]
+
+        c_sel1, c_sel2, c_sel3 = st.columns(3)
+        with c_sel1:
+            record_id = st.selectbox(
+                (
+                    f"1. Select Record ({current_pk}):"
+                    if not is_arabic
+                    else f"1. اختر السجل ({current_pk}):"
+                ),
+                options=record_id_list,
+                key="corr_record_id",
+            )
+        with c_sel2:
+            column_to_edit = st.selectbox(
+                (
+                    "2. Select Column to Correct:"
+                    if not is_arabic
+                    else "2. اختر العمود المراد تعديله:"
+                ),
+                options=editable_columns,
+                key="corr_col_name",
+            )
+
+        matched_rows = df[df[current_pk].astype(str) == str(record_id)]
+        current_val = (
+            matched_rows.iloc[0][column_to_edit] if not matched_rows.empty else None
+        )
+        current_val_display = (
+            "" if current_val is None or pd.isna(current_val) else str(current_val)
+        )
+
+        with c_sel3:
+            if column_to_edit == "category":
+                norm_curr = normalize_category(current_val_display)
+                cat_idx = (
+                    CANONICAL_CATEGORIES.index(norm_curr)
+                    if norm_curr in CANONICAL_CATEGORIES
+                    else 0
+                )
+                new_value_raw = st.selectbox(
+                    (
+                        "3. Select Canonical Category:"
+                        if not is_arabic
+                        else "3. اختر الفئة القياسية:"
+                    ),
+                    options=CANONICAL_CATEGORIES,
+                    index=cat_idx,
+                    format_func=localize_category,
+                    key="corr_val_cat",
+                )
+            elif column_to_edit == "status":
+                st_idx = (
+                    CANONICAL_STATUSES.index(current_val_display)
+                    if current_val_display in CANONICAL_STATUSES
+                    else 0
+                )
+                new_value_raw = st.selectbox(
+                    "3. Select Status:" if not is_arabic else "3. اختر الحالة:",
+                    options=CANONICAL_STATUSES,
+                    index=st_idx,
+                    key="corr_val_status",
+                )
+            elif column_to_edit in BOOL_INT_COLUMNS:
+                curr_bool_int = (
+                    1
+                    if str(current_val_display).strip() in ("1", "True", "true")
+                    else 0
+                )
+                new_value_raw = st.selectbox(
+                    "3. Select Flag Value:" if not is_arabic else "3. اختر القيمة:",
+                    options=[1, 0],
+                    index=0 if curr_bool_int == 1 else 1,
+                    format_func=lambda x: (
+                        ("Yes / Active (1)" if x == 1 else "No / Inactive (0)")
+                        if not is_arabic
+                        else ("نعم / نشط (1)" if x == 1 else "لا / غير نشط (0)")
+                    ),
+                    key="corr_val_bool",
+                )
+            elif column_to_edit in DATE_COLUMNS:
+                new_value_raw = st.date_input(
+                    "3. Select Date:" if not is_arabic else "3. اختر التاريخ:",
+                    value=parse_date_safe(current_val),
+                    key="corr_val_date",
+                ).isoformat()
+            elif column_to_edit in NUMERIC_COLUMNS:
+                step_val = (
+                    0.01
+                    if column_to_edit
+                    in {
+                        "weight_kg",
+                        "feed_consumed_since_last_kg",
+                        "quantity_kg",
+                        "quantity_change",
+                        "cost_per_kg",
+                    }
+                    else 1.0
+                )
+                new_value_raw = st.number_input(
+                    (
+                        "3. Enter New Numeric Value:"
+                        if not is_arabic
+                        else "3. أدخل القيمة الرقمية الجديدة:"
+                    ),
+                    value=parse_float_safe(current_val, 0.0),
+                    step=float(step_val),
+                    format="%.4f" if column_to_edit == "cost_per_kg" else "%.2f",
+                    key="corr_val_num",
+                )
+            else:
+                new_value_raw = st.text_input(
+                    (
+                        "3. Enter New Value:"
+                        if not is_arabic
+                        else "3. أدخل القيمة الجديدة:"
+                    ),
+                    value=current_val_display,
+                    key="corr_val_text",
+                )
+
+        reason_input = st.text_input(
+            (
+                "Correction Reason / Audit Note (Optional):"
+                if not is_arabic
+                else "سبب التصحيح / ملاحظة المراجعة (اختياري):"
+            ),
+            value="",
+            key="corr_reason_input",
+        )
+
+        # Before vs After Preview
+        st.info(
+            (
+                f"**Change Preview:** `{table_choice}` | `{current_pk} = {record_id}` | `{column_to_edit}` : "
+                f"`{current_val_display or '(empty)'}`  ➔  `{new_value_raw}`"
+            )
+            if not is_arabic
+            else (
+                f"**معاينة التعديل:** `{table_choice}` | `{current_pk} = {record_id}` | `{column_to_edit}` : "
+                f"`{current_val_display or '(فارغ)'}`  ➔  `{new_value_raw}`"
+            )
+        )
+
+        act_col1, act_col2 = st.columns(2)
+        with act_col1:
+            commit_lbl = (
+                "💾 Commit Correction" if not is_arabic else "💾 اعتماد التصحيح"
+            )
+            if st.button(commit_lbl, type="primary", width="stretch"):
+                try:
+                    db.update_table_record(
+                        table_choice,
+                        current_pk,
+                        record_id,
+                        column_to_edit,
+                        new_value_raw,
+                    )
+                    log_correction_audit(
+                        action_type="UPDATE_RECORD",
+                        target_table=table_choice,
+                        record_pk=current_pk,
+                        record_id=str(record_id),
+                        column_name=column_to_edit,
+                        old_value=current_val_display,
+                        new_value=new_value_raw,
+                        reason_notes=reason_input,
+                    )
+                    clear_table_cache()
+                    st.success(
+                        f"Updated {table_choice} ({current_pk}={record_id}, {column_to_edit}) and logged audit entry."
+                        if not is_arabic
+                        else f"تم تحديث {table_choice} ({current_pk}={record_id}, {column_to_edit}) وتسجيله في سجل المراجعة."
+                    )
+                    st.rerun()
+                except Exception as e:
+                    st.error(
+                        f"Update failed: {e}" if not is_arabic else f"فشل التحديث: {e}"
+                    )
+
+        with act_col2:
+            confirm_del = st.checkbox(
+                (
+                    "Confirm permanent record deletion"
+                    if not is_arabic
+                    else "تأكيد الحذف النهائي للسجل"
+                ),
+                key="corr_confirm_delete",
+            )
+            del_lbl = (
+                "🗑️ DELETE RECORD (Permanent)"
+                if not is_arabic
+                else "🗑️ حذف السجل (نهائي)"
+            )
+            if st.button(
+                del_lbl,
+                type="secondary",
+                disabled=not confirm_del,
+                width="stretch",
+            ):
+                try:
+                    old_row_snapshot = (
+                        matched_rows.iloc[0].to_dict() if not matched_rows.empty else {}
+                    )
+                    db.delete_table_record(table_choice, current_pk, record_id)
+                    log_correction_audit(
+                        action_type="DELETE_RECORD",
+                        target_table=table_choice,
+                        record_pk=current_pk,
+                        record_id=str(record_id),
+                        column_name="ALL_COLUMNS",
+                        old_value=str(old_row_snapshot),
+                        new_value="DELETED",
+                        reason_notes=reason_input,
+                    )
+                    clear_table_cache()
+                    st.warning(
+                        f"Deleted record {record_id} from {table_choice} and logged audit entry."
+                        if not is_arabic
+                        else f"تم حذف السجل {record_id} من {table_choice} وتسجيله في سجل المراجعة."
+                    )
+                    st.rerun()
+                except Exception as e:
+                    st.error(
+                        f"Delete failed: {e}" if not is_arabic else f"فشل الحذف: {e}"
+                    )
+
+# ===================================================
+# TAB 2: PHYSICAL STOCKTAKE RECONCILIATION
+# ===================================================
+with tab_stock:
+    st.subheader(
+        "Physical Stocktake vs. System Stock Reconciliation (Method 1)"
+        if not is_arabic
+        else "تسوية الجرد الفعلي مقابل رصيد النظام (الطريقة الأولى)"
+    )
+    st.caption(
+        "Compare actual physical warehouse counts against current inventory.quantity_kg to resolve negative or drifted balances with full audit logging."
+        if not is_arabic
+        else "قارن الأرصدة الفعلية في المخزن بالرصيد الحالي في جدول inventory لتسوية الفروق والرصيد السالب مع تسجيل كامل في سجل المراجعة."
+    )
+
+    try:
+        df_inv_curr = db.get_table_data("inventory")
+    except Exception as e:
+        st.error(f"Could not load inventory: {e}")
+        df_inv_curr = pd.DataFrame()
+
+    if df_inv_curr is None or df_inv_curr.empty:
+        st.info(
+            "No inventory items found."
+            if not is_arabic
+            else "لا توجد أصناف في جدول المخزون."
+        )
+    else:
+        inv_items_opts = sorted(
+            df_inv_curr["item_name"].dropna().astype(str).unique().tolist()
+        )
+        st_c1, st_c2, st_c3 = st.columns(3)
+        with st_c1:
+            rec_item = st.selectbox(
+                "Select Feed Ingredient:" if not is_arabic else "اختر صنف العلف:",
+                options=inv_items_opts,
+                key="rec_inv_item",
+            )
+        row_match = df_inv_curr[df_inv_curr["item_name"].astype(str) == str(rec_item)]
+        sys_qty = parse_float_safe(
+            row_match.iloc[0]["quantity_kg"] if not row_match.empty else 0.0, 0.0
+        )
+        unit_c = parse_float_safe(
+            row_match.iloc[0]["cost_per_kg"] if not row_match.empty else 0.0, 0.0
+        )
+
+        with st_c2:
+            physical_qty = st.number_input(
+                (
+                    "Actual Physical Stock Count (kg):"
+                    if not is_arabic
+                    else "الجرد الفعلي بالمخزن (كجم):"
+                ),
+                min_value=0.0,
+                step=10.0,
+                value=max(0.0, round(sys_qty, 2)) if sys_qty > 0 else 0.0,
+                key="rec_physical_qty",
+            )
+        with st_c3:
+            rec_date = st.date_input(
+                "Stocktake Date:" if not is_arabic else "تاريخ الجرد:",
+                value=date.today(),
+                key="rec_stocktake_date",
+            )
+
+        delta_kg = round(float(physical_qty) - float(sys_qty), 2)
+        delta_val = round(delta_kg * float(unit_c), 2)
+
+        sm1, sm2, sm3, sm4 = st.columns(4)
+        sm1.metric(
+            (
+                "Current System Stock (kg)"
+                if not is_arabic
+                else "رصيد النظام الحالي (كجم)"
+            ),
+            f"{sys_qty:,.2f}",
+        )
+        sm2.metric(
+            "Actual Physical Stock (kg)" if not is_arabic else "الجرد الفعلي (كجم)",
+            f"{physical_qty:,.2f}",
+        )
+        sm3.metric(
+            "Adjustment Shift (kg)" if not is_arabic else "مقدار التسوية (كجم)",
+            f"{delta_kg:+,.2f}",
+        )
+        sm4.metric(
+            "Value Impact" if not is_arabic else "الأثر المالي",
+            f"{delta_val:+,.2f}",
+        )
+
+        rec_note = st.text_input(
+            (
+                "Stocktake Audit Note / Manager Count Reference:"
+                if not is_arabic
+                else "ملاحظة الجرد / مرجع جرد مدير المزرعة:"
+            ),
+            value=f"Physical stocktake reconciliation ({rec_date.isoformat()})",
+            key="rec_audit_note",
+        )
+
+        if st.button(
+            (
+                "⚖️ Apply Stocktake Reconciliation"
+                if not is_arabic
+                else "⚖️ اعتماد تسوية الجرد الفعلي"
+            ),
+            type="primary",
+        ):
+            try:
+                if abs(delta_kg) > 0.0001:
+                    db.log_warehouse_movement(
+                        item_name=str(rec_item),
+                        quantity_shift=float(delta_kg),
+                        unit_cost=float(unit_c),
+                        received_date=rec_date.isoformat(),
+                        comments=f"[{current_user}] STOCKTAKE_ADJ | {rec_note.strip()}",
+                    )
+                log_correction_audit(
+                    action_type="STOCKTAKE_RECONCILIATION",
+                    target_table="inventory",
+                    record_pk="item_name",
+                    record_id=str(rec_item),
+                    column_name="quantity_kg",
+                    old_value=sys_qty,
+                    new_value=float(physical_qty),
+                    reason_notes=f"Shift={delta_kg:+.2f} kg | {rec_note.strip()}",
+                )
+                clear_table_cache()
+                st.success(
+                    f"Reconciled '{rec_item}' from {sys_qty:,.2f} kg to {physical_qty:,.2f} kg ({delta_kg:+,.2f} kg)."
+                    if not is_arabic
+                    else f"تمت تسوية '{rec_item}' من {sys_qty:,.2f} كجم إلى {physical_qty:,.2f} كجم ({delta_kg:+,.2f} كجم)."
+                )
+                st.rerun()
+            except Exception as e:
+                st.error(
+                    f"Reconciliation failed: {e}"
+                    if not is_arabic
+                    else f"فشلت التسوية: {e}"
+                )
+
+    st.markdown("---")
+    st.subheader(
+        "Current Inventory Balances Overview"
+        if not is_arabic
+        else "نظرة عامة على أرصدة المخزون الحالية"
+    )
+    if df_inv_curr is not None and not df_inv_curr.empty:
+        st.dataframe(df_inv_curr, width="stretch", hide_index=True)
+
+# ===================================================
+# TAB 3: CORRECTION AUDIT LOG
+# ===================================================
+with tab_log:
+    st.subheader(
+        "Traceable Correction & Stocktake Audit Log"
+        if not is_arabic
+        else "سجل تتبع التصحيحات وتسويات الجرد"
+    )
+    df_audit = load_correction_audit_logs(limit=200)
+    if df_audit is None or df_audit.empty:
+        st.info(
+            "No corrections have been logged in public.correction_audit_logs yet."
+            if not is_arabic
+            else "لم يتم تسجيل أي تصحيحات في جدول public.correction_audit_logs حتى الآن."
+        )
+    else:
+        st.dataframe(df_audit, width="stretch", hide_index=True)
+        csv_data = df_audit.to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            label=(
+                "⬇️ Download Correction Audit Log (CSV)"
+                if not is_arabic
+                else "⬇️ تحميل سجل التصحيحات (CSV)"
+            ),
+            data=csv_data,
+            file_name=f"correction_audit_log_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+            mime="text/csv",
+        )

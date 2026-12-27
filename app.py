@@ -61,19 +61,21 @@ apply_rtl_styling()
 # 🌍 Render the Language Toggle & User Info globally in the Sidebar
 with st.sidebar:
     st.markdown("---")
+    current_lang = st.session_state.get("language", "English")
     selected_lang = st.selectbox(
         label="🌐 Language / اللغة",
         options=["English", "العربية (Arabic)"],
-        index=0 if st.session_state.get("language", "English") == "English" else 1,
+        index=0 if current_lang == "English" else 1,
+        key="global_language_select",
     )
 
-    if selected_lang != st.session_state.get("language", "English"):
-        st.session_state.language = selected_lang
+    if selected_lang != current_lang:
+        st.session_state["language"] = selected_lang
         st.rerun()
 
     st.markdown("---")
     st.markdown(f"**User:** `{st.session_state.get('username', 'Guest')}`")
-    if st.button("🔒 Secure Sign-Out"):
+    if st.button("🔒 Secure Sign-Out", key="global_signout_btn"):
         st.session_state["authenticated"] = False
         st.session_state["username"] = ""
         st.rerun()
@@ -81,7 +83,7 @@ with st.sidebar:
 # Check current active language state
 is_arabic = st.session_state.get("language", "English") == "العربية (Arabic)"
 
-# Define global navigation pages with dynamic bilingual titles (Including Executive Reports Hub)
+# Define global navigation pages with exact filenames from pages/
 pages = [
     st.Page(
         "Dashboard.py",
@@ -96,11 +98,8 @@ pages = [
     st.Page("pages/5_🌾_Feed_Inventory_Controller.py", title=t("nav_5"), icon="🌾"),
     st.Page("pages/6_🛠️_Data_Entry_Corrections.py", title=t("nav_6"), icon="🛠️"),
     st.Page("pages/7_📈_Performance_Report.py", title=t("nav_7"), icon="📈"),
-    st.Page(
-        "pages/8_🏆_Summarized_Achievement_Performance_Report.py",
-        title=t("nav_8"),
-        icon="🏆",
-    ),
+    st.Page("pages/8a_Female_Lifecycle.py", title=t("nav_8a"), icon="🐑"),
+    st.Page("pages/8b_Male_Lifecycle.py", title=t("nav_8b"), icon="🐏"),
     st.Page("pages/9_🔍_Data_Audit_Report.py", title=t("nav_9"), icon="🔍"),
     st.Page("pages/10_🍼_Breeding_Prediction_Report.py", title=t("nav_10"), icon="🍼"),
     st.Page("pages/11_📅_Breeding_Readiness_Report.py", title=t("nav_11"), icon="📅"),

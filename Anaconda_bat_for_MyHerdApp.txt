@@ -1,0 +1,3 @@
+C:\Users\laphouse\MyHerdApp>D:\Anaconda3\condabin\activate MyHerdApp
+
+C:\Users\laphouse\MyHerdApp>conda.bat activate MyHerdApp 

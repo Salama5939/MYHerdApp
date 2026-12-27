@@ -17,16 +17,27 @@ __pycache__/
 Thumbs.db
 .DS_Store
 
+# Ignore Microsoft Office files
 *.docx
 
 *.pptx
+
+*.xlsx
+
+# Ignore backup files and temporary files
+*.bak
 
 farm_finance.db
 
 herd_management.db
 
+# Ignore backup directories
 .Backups/
 
+# Ignore draft directories
+.Drafts/
+
+#
 *.pdf
 
 *.csv

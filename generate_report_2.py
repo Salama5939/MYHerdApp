@@ -2,6 +2,7 @@
 # SCRIPT 2: Herd Inventory Audit & Strategic Action Plan Generator
 # Output Files: Herd_Inventory_Audit_and_Strategic_Action_Plan.docx
 #               Herd_Inventory_Audit_and_Strategic_Action_Plan.pdf
+# Updated for myHerdApp December 2026 Baseline (161 Ration-Eligible Head)
 # ==============================================================================
 
 import docx
@@ -105,7 +106,7 @@ def create_report_2_docx(
     p_sub = doc.add_paragraph()
     p_sub.paragraph_format.space_after = Pt(10)
     r = p_sub.add_run(
-        "Inventory Reconciliation, Tag Traceability Protocol & Pre-Feed Transition Strategy"
+        "Year-End 2026 Reconciliation, Page 6 Cleanup Workflow & 2027 Opening-Stock Strategy"
     )
     r.font.size, r.font.italic, r.font.color.rgb = Pt(10), True, GRAY
 
@@ -114,9 +115,9 @@ def create_report_2_docx(
     tb.alignment = WD_TABLE_ALIGNMENT.CENTER
     widths = [Inches(2.2), Inches(2.4), Inches(2.2)]
     headers = [
-        ("Audit Date", "September 30, 2026"),
-        ("Reconciliation Target", "38 Uncounted Active Head"),
-        ("Primary Goal", "100% Barn Verification & Feed Alignment"),
+        ("Audit Date", "December 2026"),
+        ("Ration-Eligible Baseline", "161 Active/Healthy Head"),
+        ("Primary Tool", "Page 6 Central Correction Hub"),
     ]
     for idx, (label, val) in enumerate(headers):
         cell = tb.cell(0, idx)
@@ -135,11 +136,11 @@ def create_report_2_docx(
     # Section 1
     h1 = doc.add_paragraph()
     h1.paragraph_format.space_before, h1.paragraph_format.space_after = Pt(8), Pt(4)
-    r = h1.add_run("1. Executive Summary & Audit Mandate")
+    r = h1.add_run("1. Executive Summary & Year-End Audit Mandate")
     r.font.size, r.font.bold, r.font.color.rgb = Pt(12), True, NAVY
 
     doc.add_paragraph(
-        "Following the master stock take evaluation on September 22, 2026, this audit focuses directly on reconciling the inventory gap between system active records (171 head) and physically verified animals (133 head). Eliminating the 38 uncounted active head (22.2% of active system inventory) is a prerequisite before finalizing daily feed consumption budgeting and biological asset valuations."
+        "Ahead of the 2027 opening stock baseline, this audit directs Farm and Operation Managers to resolve remaining data exceptions using myHerdApp Page 6 (Data Entry Corrections). All active feed budgeting in Page 5 is now anchored to 161 live Active/Healthy ration-eligible head (excluding unweaned 0–2 month small lambs where age_days <= 61)."
     )
 
     # Audit Area Table
@@ -148,9 +149,9 @@ def create_report_2_docx(
     aud_widths = [Inches(1.8), Inches(1.3), Inches(1.0), Inches(2.7)]
     aud_headers = [
         "Audit Area",
-        "Discrepancy Volume",
+        "Scope / Volume",
         "Risk Level",
-        "Root Cause & Impact Summary",
+        "Action Path in myHerdApp",
     ]
     for i, h in enumerate(aud_headers):
         cell = tb_aud.cell(0, i)
@@ -167,28 +168,28 @@ def create_report_2_docx(
 
     aud_rows = [
         (
-            "Uncounted Active Head",
-            "38 head",
+            "Zero-Price Non-Lambs",
+            "Account 1200 Check",
             "HIGH",
-            "20 home-born lambs + 9 purchased + 4 opening + 5 lost tags missing physical tag count.",
+            "Filter in Page 6 Tab 1 (Livestock Corrections); verify against 1200 / 5070–5090 debits.",
         ),
         (
-            "Duplicate Tag Entry",
-            "1 tag (Tag 101)",
+            "501–600 Re-Tag Review",
+            "1 Candidate (#538)",
             "MEDIUM",
-            "Tag 101 logged twice: Row 67 (Ewe/Opening) vs Row 68 (Pregnant/Purchased).",
+            "Verify Tag #538 (Ewes, Active/Healthy) physically before linking to any LostTag#.",
         ),
         (
-            "Lost Ear Tags",
-            "5 head",
+            "Non-Sale Exit Dates",
+            "Died / Slaught. / Zakate",
             "MEDIUM",
-            "Tags 190, 359, 360, 385, 386 shed in pens during grazing/feeding; missing visual ID.",
+            "Use Page 6 Tab 1 guardrails to assign exit date (sale_price = 0 allowed).",
         ),
         (
-            "Re-tagged Off-Take",
-            "4 head",
+            "Feed Stock Balances",
+            "Warehouse Inventory",
             "LOW",
-            "Old Tag # 180, 29, 30, 36 harvested; re-tagging cross-reference requires log closure.",
+            "Reconcile physical vs. system kg in Page 6 Tab 3 and verify in Tab 4 Audit Log.",
         ),
     ]
     for r_idx, data in enumerate(aud_rows, 1):
@@ -215,35 +216,22 @@ def create_report_2_docx(
     # Section 2
     h2 = doc.add_paragraph()
     h2.paragraph_format.space_before, h2.paragraph_format.space_after = Pt(8), Pt(4)
-    r = h2.add_run("2. Uncounted Active Head Deep-Dive Analysis")
+    r = h2.add_run("2. Tag Range 501–600 Purchase-Gate Classification")
     r.font.size, r.font.bold, r.font.color.rgb = Pt(12), True, NAVY
 
-    doc.add_paragraph(
-        "A detailed breakdown of the 38 uncounted active animals by origin cohort and age/category highlights where inventory verification broke down during the September stock take:"
-    )
-
-    # Uncounted Breakdown Table
-    tb_unc = doc.add_table(rows=6, cols=6)
-    tb_unc.alignment = WD_TABLE_ALIGNMENT.CENTER
-    unc_widths = [
-        Inches(2.1),
-        Inches(0.9),
-        Inches(0.9),
-        Inches(0.9),
-        Inches(0.9),
-        Inches(1.1),
+    tb_gate = doc.add_table(rows=7, cols=5)
+    tb_gate.alignment = WD_TABLE_ALIGNMENT.CENTER
+    gate_widths = [Inches(1.8), Inches(1.25), Inches(1.25), Inches(1.4), Inches(1.1)]
+    gate_headers = [
+        "Category",
+        "Purchased (>0 EGP)",
+        "Zero-Price Lambs",
+        "Re-Tag Candidate",
+        "Total (501–600)",
     ]
-    unc_headers = [
-        "Cohort Origin",
-        "(Small) Male",
-        "Ewes",
-        "(Small) Female",
-        "Pregnant",
-        "Total Uncounted",
-    ]
-    for i, h in enumerate(unc_headers):
-        cell = tb_unc.cell(0, i)
-        cell.width = unc_widths[i]
+    for i, h in enumerate(gate_headers):
+        cell = tb_gate.cell(0, i)
+        cell.width = gate_widths[i]
         set_cell_background(cell, "2E6B9E")
         p = cell.paragraphs[0]
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -254,39 +242,19 @@ def create_report_2_docx(
             RGBColor(255, 255, 255),
         )
 
-    unc_data = [
-        (
-            "Home Production (Our Production)",
-            "13 head",
-            "0 head",
-            "7 head",
-            "0 head",
-            "20 head (52.6%)",
-        ),
-        ("Purchased Stock", "0 head", "5 head", "0 head", "3 head", "9 head (23.7%)"),
-        ("Lost Tag # Group", "4 head", "1 head", "0 head", "0 head", "5 head (13.2%)"),
-        (
-            "Opening Stock Group",
-            "0 head",
-            "4 head",
-            "0 head",
-            "0 head",
-            "4 head (10.5%)",
-        ),
-        (
-            "Total Uncounted Active",
-            "17 head (44.7%)",
-            "10 head (26.3%)",
-            "7 head (18.4%)",
-            "3 head (7.9%)",
-            "38 head (100%)",
-        ),
+    gate_data = [
+        ("(Small) (Female)", "2", "16", "0", "18"),
+        ("(Small) (Male)", "0", "14", "0", "14"),
+        ("Ewes", "7", "0", "1 (#538)", "8"),
+        ("Fattening", "10", "0", "0", "10"),
+        ("Pregnant", "13", "0", "0", "13"),
+        ("Total 501–600", "32", "30", "1", "63"),
     ]
-    for r_idx, data in enumerate(unc_data, 1):
+    for r_idx, data in enumerate(gate_data, 1):
         for c_idx, val in enumerate(data):
-            cell = tb_unc.cell(r_idx, c_idx)
-            cell.width = unc_widths[c_idx]
-            is_tot = r_idx == 5
+            cell = tb_gate.cell(r_idx, c_idx)
+            cell.width = gate_widths[c_idx]
+            is_tot = r_idx == 6
             set_cell_background(
                 cell, "F2F5F9" if is_tot else ("F9FAFB" if r_idx % 2 == 1 else "FFFFFF")
             )
@@ -297,7 +265,7 @@ def create_report_2_docx(
             )
             r = p.add_run(val)
             r.font.size = Pt(8)
-            if is_tot or c_idx in [0, 5]:
+            if is_tot or c_idx in [0, 4]:
                 r.font.bold = True
 
     doc.add_paragraph().paragraph_format.space_after = Pt(6)
@@ -310,20 +278,20 @@ def create_report_2_docx(
 
     pillars = [
         (
-            "PILLAR 1: Physical Pen Audit & Tagging Sweep (48-Hour Field Action)",
-            "• Conduct a full physical pen sweep targeting the 17 missing male lambs and 7 female lambs in young stock pens.\n• Re-tag un-identified animals using new double-locking tags and log re-tag IDs immediately.",
+            "PILLAR 1: Livestock Cleanup Queue (Page 6 — Tab 1)",
+            "• Work through Zero-Price Non-Lambs, Sold Missing Price/Date, and Non-Sale Exits Missing Date using multi-field editing.\n• Record manager verification notes on every save for public.correction_audit_logs.",
         ),
         (
-            "PILLAR 2: Tag Traceability & Duplicate Resolution SOP",
-            "• Resolve Duplicate Tag 101: Verify physical tag 101 in pen (Row 68 Purchased Pregnant Ewe vs Row 67 Opening Ewe) and update sheet.\n• Close re-tag logs for harvested stock (Old Tag # 180, 29, 30, 36) to prevent phantom active listings.",
+            "PILLAR 2: Tag #538 & LostTag# Traceability",
+            "• Do NOT auto-merge LostTag# rows by category alone.\n• Physically inspect Tag #538 (Ewes, Active/Healthy) and tags #505 / #540 (Died with purchase_price > 0) before updating herd statuses.",
         ),
         (
-            "PILLAR 3: Feed Budget Calibration (Pre-Feed Transition Rule)",
-            "• Calibrate daily feed ration formulas strictly to the 133 physically verified active animals (√).\n• Do NOT allocate feed rations for the 38 uncounted animals until physical presence is confirmed in pen.",
+            "PILLAR 3: Live Feed Budget Calibration (Page 5)",
+            "• Calibrate monthly ration plans and 30d + 3d buffer prototypes to the live 161 Active/Healthy ration-eligible headcount (excluding unweaned lambs aged <= 61 days).\n• Confirm Barley remains locked at 19.00 EGP/kg and Dry Food % sums to 100.00%.",
         ),
         (
-            "PILLAR 4: Breeding Pen Allocation & Fall Lambing Preparation",
-            "• Confirm location of the 30 pregnant ewes (91.2% verified) and assign them to maternity pens for fall lambing.\n• Allocate permanent sires (Tags 105, 106) to active breeding groups.",
+            "PILLAR 4: Stocktake Reconciliation & Audit Export (Page 6 — Tabs 3 & 4)",
+            "• Reconcile warehouse physical counts against inventory.quantity_kg via Tab 3.\n• Export correction_audit_log CSV from Tab 4 for year-end board sign-off.",
         ),
     ]
     for title, desc in pillars:
@@ -334,82 +302,6 @@ def create_report_2_docx(
         p_d = doc.add_paragraph()
         p_d.paragraph_format.space_after = Pt(4)
         p_d.add_run(desc).font.size = Pt(8.5)
-
-    # Section 4
-    h4 = doc.add_paragraph()
-    h4.paragraph_format.space_before, h4.paragraph_format.space_after = Pt(8), Pt(4)
-    r = h4.add_run("4. Implementation Roadmap & Governance Matrix")
-    r.font.size, r.font.bold, r.font.color.rgb = Pt(12), True, NAVY
-
-    tb_rm = doc.add_table(rows=5, cols=5)
-    tb_rm.alignment = WD_TABLE_ALIGNMENT.CENTER
-    rm_widths = [Inches(1.8), Inches(1.1), Inches(1.2), Inches(1.4), Inches(1.3)]
-    rm_headers = [
-        "Action Item",
-        "Timeframe",
-        "Lead Role",
-        "Key Deliverable",
-        "Success Metric",
-    ]
-    for i, h in enumerate(rm_headers):
-        cell = tb_rm.cell(0, i)
-        cell.width = rm_widths[i]
-        set_cell_background(cell, "1F497D")
-        p = cell.paragraphs[0]
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        r = p.add_run(h)
-        r.font.bold, r.font.size, r.font.color.rgb = (
-            True,
-            Pt(8.5),
-            RGBColor(255, 255, 255),
-        )
-
-    rm_data = [
-        (
-            "Pen Sweep & Re-Tagging",
-            "Days 1–2",
-            "Farm Supervisor",
-            "Updated Physical Tag List",
-            "100% pen tag count matched",
-        ),
-        (
-            "Duplicate Tag 101 Fix",
-            "Day 2",
-            "Data Analyst",
-            "Cleaned Master Excel File",
-            "0 duplicate tag records",
-        ),
-        (
-            "Feed Ration Calibration",
-            "Day 3",
-            "Nutritionist / Mgr",
-            "Revised Daily Feed Formula",
-            "Rations scaled to 133 head",
-        ),
-        (
-            "Maternity Pen Setup",
-            "Days 4–5",
-            "Flock Manager",
-            "30 Pregnant Ewes Grouped",
-            "Maternity pens prepped",
-        ),
-    ]
-    for r_idx, data in enumerate(rm_data, 1):
-        for c_idx, val in enumerate(data):
-            cell = tb_rm.cell(r_idx, c_idx)
-            cell.width = rm_widths[c_idx]
-            set_cell_background(cell, "F9FAFB" if r_idx % 2 == 1 else "FFFFFF")
-            set_cell_margins(cell, top=50, bottom=50, left=80, right=80)
-            p = cell.paragraphs[0]
-            p.alignment = (
-                WD_ALIGN_PARAGRAPH.CENTER
-                if c_idx in [1, 2]
-                else WD_ALIGN_PARAGRAPH.LEFT
-            )
-            r = p.add_run(val)
-            r.font.size = Pt(8)
-            if c_idx == 0:
-                r.font.bold = True
 
     doc.save(filename)
     print(f"Successfully generated Word document: {filename}")
@@ -515,7 +407,7 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
     story = [
         Paragraph("HERD INVENTORY AUDIT & STRATEGIC ACTION PLAN", title_style),
         Paragraph(
-            "Inventory Reconciliation, Tag Traceability Protocol & Pre-Feed Transition Strategy",
+            "Year-End 2026 Reconciliation, Page 6 Cleanup Workflow & 2027 Opening-Stock Strategy",
             subtitle_style,
         ),
         HRFlowable(
@@ -525,16 +417,12 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
 
     banner_data = [
         [
-            Paragraph("<b>Audit Date:</b> September 30, 2026", tbl_cell),
-            Paragraph(
-                "<b>Reconciliation Target:</b> 38 Uncounted Active Head", tbl_cell
-            ),
-            Paragraph(
-                "<b>Primary Goal:</b> 100% Barn Verification & Feed Alignment", tbl_cell
-            ),
+            Paragraph("<b>Audit Date:</b> December 2026", tbl_cell),
+            Paragraph("<b>Ration-Eligible Baseline:</b> 161 Head", tbl_cell),
+            Paragraph("<b>Primary Tool:</b> Page 6 Correction Hub", tbl_cell),
         ]
     ]
-    banner_table = Table(banner_data, colWidths=[2.3 * inch, 2.5 * inch, 2.7 * inch])
+    banner_table = Table(banner_data, colWidths=[2.2 * inch, 2.6 * inch, 2.7 * inch])
     banner_table.setStyle(
         TableStyle(
             [
@@ -547,10 +435,10 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
     story.append(banner_table)
     story.append(Spacer(1, 6))
 
-    story.append(Paragraph("1. Executive Summary & Audit Mandate", h1_style))
+    story.append(Paragraph("1. Executive Summary & Year-End Audit Mandate", h1_style))
     story.append(
         Paragraph(
-            "Following the master stock take evaluation on September 22, 2026, this audit focuses directly on reconciling the inventory gap between system active records (171 head) and physically verified animals (133 head). Eliminating the 38 uncounted active head (22.2% of active system inventory) is a prerequisite before finalizing daily feed consumption budgeting and biological asset valuations.",
+            "Ahead of the 2027 opening stock baseline, this audit directs Farm and Operation Managers to resolve remaining data exceptions using myHerdApp Page 6 (Data Entry Corrections). All active feed budgeting in Page 5 is now anchored to 161 live Active/Healthy ration-eligible head (excluding unweaned 0–2 month small lambs where age_days &lt;= 61).",
             body_style,
         )
     )
@@ -558,49 +446,51 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
     aud_data = [
         [
             Paragraph("Audit Area", tbl_hdr),
-            Paragraph("Discrepancy Volume", tbl_hdr),
+            Paragraph("Scope / Volume", tbl_hdr),
             Paragraph("Risk Level", tbl_hdr),
-            Paragraph("Root Cause & Impact Summary", tbl_hdr),
+            Paragraph("Action Path in myHerdApp", tbl_hdr),
         ],
         [
-            Paragraph("Uncounted Active Head", tbl_cell_bold),
-            Paragraph("38 head", tbl_cell_ctr),
+            Paragraph("Zero-Price Non-Lambs", tbl_cell_bold),
+            Paragraph("Account 1200 Check", tbl_cell_ctr),
             Paragraph("<font color='#C00000'><b>HIGH</b></font>", tbl_cell_ctr),
             Paragraph(
-                "20 home-born lambs + 9 purchased + 4 opening + 5 lost tags missing physical tag count.",
+                "Filter in Page 6 Tab 1 (Livestock Corrections); verify against 1200 / 5070–5090 debits.",
                 tbl_cell,
             ),
         ],
         [
-            Paragraph("Duplicate Tag Entry", tbl_cell_bold),
-            Paragraph("1 tag (Tag 101)", tbl_cell_ctr),
+            Paragraph("501–600 Re-Tag Review", tbl_cell_bold),
+            Paragraph("1 Candidate (#538)", tbl_cell_ctr),
             Paragraph("MEDIUM", tbl_cell_ctr),
             Paragraph(
-                "Tag 101 logged twice: Row 67 (Ewe/Opening) vs Row 68 (Pregnant/Purchased).",
+                "Verify Tag #538 (Ewes, Active/Healthy) physically before linking to any LostTag#.",
                 tbl_cell,
             ),
         ],
         [
-            Paragraph("Lost Ear Tags", tbl_cell_bold),
-            Paragraph("5 head", tbl_cell_ctr),
+            Paragraph("Non-Sale Exit Dates", tbl_cell_bold),
+            Paragraph("Died / Slaught. / Zakate", tbl_cell_ctr),
             Paragraph("MEDIUM", tbl_cell_ctr),
             Paragraph(
-                "Tags 190, 359, 360, 385, 386 shed in pens during grazing/feeding; missing visual ID.",
+                "Use Page 6 Tab 1 guardrails to assign exit date (sale_price = 0 allowed).",
                 tbl_cell,
             ),
         ],
         [
-            Paragraph("Re-tagged Off-Take", tbl_cell_bold),
-            Paragraph("4 head", tbl_cell_ctr),
+            Paragraph("Feed Stock Balances", tbl_cell_bold),
+            Paragraph("Warehouse Inventory", tbl_cell_ctr),
             Paragraph("LOW", tbl_cell_ctr),
             Paragraph(
-                "Old Tag # 180, 29, 30, 36 harvested; re-tagging cross-reference requires log closure.",
+                "Reconcile physical vs. system kg in Page 6 Tab 3 and verify in Tab 4 Audit Log.",
                 tbl_cell,
             ),
         ],
     ]
     aud_table = Table(
-        aud_data, colWidths=[1.8 * inch, 1.3 * inch, 1.0 * inch, 3.4 * inch]
+        aud_data,
+        colWidths=[1.8 * inch, 1.4 * inch, 0.95 * inch, 3.35 * inch],
+        repeatRows=1,
     )
     aud_table.setStyle(
         TableStyle(
@@ -620,76 +510,66 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
     story.append(aud_table)
     story.append(Spacer(1, 6))
 
-    story.append(Paragraph("2. Uncounted Active Head Deep-Dive Analysis", h1_style))
     story.append(
-        Paragraph(
-            "A detailed breakdown of the 38 uncounted active animals by origin cohort and age/category highlights where inventory verification broke down during the September stock take:",
-            body_style,
-        )
+        Paragraph("2. Tag Range 501–600 Purchase-Gate Classification", h1_style)
     )
-
-    unc_data = [
+    gate_data = [
         [
-            Paragraph("Cohort Origin", tbl_hdr),
-            Paragraph("(Small) Male", tbl_hdr),
-            Paragraph("Ewes", tbl_hdr),
-            Paragraph("(Small) Female", tbl_hdr),
-            Paragraph("Pregnant", tbl_hdr),
-            Paragraph("Total Uncounted", tbl_hdr),
+            Paragraph("Category", tbl_hdr),
+            Paragraph("Purchased (&gt;0 EGP)", tbl_hdr),
+            Paragraph("Zero-Price Lambs", tbl_hdr),
+            Paragraph("Re-Tag Candidate", tbl_hdr),
+            Paragraph("Total (501–600)", tbl_hdr),
         ],
         [
-            Paragraph("Home Production (Our Production)", tbl_cell_bold),
-            Paragraph("13 head", tbl_cell_ctr),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("7 head", tbl_cell_ctr),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("20 head (52.6%)", tbl_cell_ctr_b),
+            Paragraph("(Small) (Female)", tbl_cell_bold),
+            Paragraph("2", tbl_cell_ctr),
+            Paragraph("16", tbl_cell_ctr),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("18", tbl_cell_ctr_b),
         ],
         [
-            Paragraph("Purchased Stock", tbl_cell_bold),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("5 head", tbl_cell_ctr),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("3 head", tbl_cell_ctr),
-            Paragraph("9 head (23.7%)", tbl_cell_ctr_b),
+            Paragraph("(Small) (Male)", tbl_cell_bold),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("14", tbl_cell_ctr),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("14", tbl_cell_ctr_b),
         ],
         [
-            Paragraph("Lost Tag # Group", tbl_cell_bold),
-            Paragraph("4 head", tbl_cell_ctr),
-            Paragraph("1 head", tbl_cell_ctr),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("5 head (13.2%)", tbl_cell_ctr_b),
+            Paragraph("Ewes", tbl_cell_bold),
+            Paragraph("7", tbl_cell_ctr),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("1 (#538)", tbl_cell_ctr),
+            Paragraph("8", tbl_cell_ctr_b),
         ],
         [
-            Paragraph("Opening Stock Group", tbl_cell_bold),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("4 head", tbl_cell_ctr),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("0 head", tbl_cell_ctr),
-            Paragraph("4 head (10.5%)", tbl_cell_ctr_b),
+            Paragraph("Fattening", tbl_cell_bold),
+            Paragraph("10", tbl_cell_ctr),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("10", tbl_cell_ctr_b),
         ],
         [
-            Paragraph("Total Uncounted Active", tbl_cell_bold),
-            Paragraph("17 head (44.7%)", tbl_cell_ctr_b),
-            Paragraph("10 head (26.3%)", tbl_cell_ctr_b),
-            Paragraph("7 head (18.4%)", tbl_cell_ctr_b),
-            Paragraph("3 head (7.9%)", tbl_cell_ctr_b),
-            Paragraph("38 head (100%)", tbl_cell_ctr_b),
+            Paragraph("Pregnant", tbl_cell_bold),
+            Paragraph("13", tbl_cell_ctr),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("0", tbl_cell_ctr),
+            Paragraph("13", tbl_cell_ctr_b),
+        ],
+        [
+            Paragraph("Total 501–600", tbl_cell_bold),
+            Paragraph("32", tbl_cell_ctr_b),
+            Paragraph("30", tbl_cell_ctr_b),
+            Paragraph("1", tbl_cell_ctr_b),
+            Paragraph("63", tbl_cell_ctr_b),
         ],
     ]
-    unc_table = Table(
-        unc_data,
-        colWidths=[
-            2.2 * inch,
-            1.05 * inch,
-            1.05 * inch,
-            1.05 * inch,
-            1.05 * inch,
-            1.1 * inch,
-        ],
+    gate_table = Table(
+        gate_data,
+        colWidths=[2.1 * inch, 1.35 * inch, 1.35 * inch, 1.35 * inch, 1.35 * inch],
+        repeatRows=1,
     )
-    unc_table.setStyle(
+    gate_table.setStyle(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, 0), SLATE),
@@ -705,7 +585,7 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
             ]
         )
     )
-    story.append(unc_table)
+    story.append(gate_table)
     story.append(Spacer(1, 6))
 
     story.append(
@@ -716,20 +596,20 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
     )
     pillars = [
         (
-            "PILLAR 1: Physical Pen Audit & Tagging Sweep (48-Hour Field Action)",
-            "• Conduct a full physical pen sweep targeting the 17 missing male lambs and 7 female lambs in young stock pens.<br/>• Re-tag un-identified animals using new double-locking tags and log re-tag IDs immediately.",
+            "PILLAR 1: Livestock Cleanup Queue (Page 6 — Tab 1)",
+            "• Work through Zero-Price Non-Lambs, Sold Missing Price/Date, and Non-Sale Exits Missing Date using multi-field editing.<br/>• Record manager verification notes on every save for public.correction_audit_logs.",
         ),
         (
-            "PILLAR 2: Tag Traceability & Duplicate Resolution SOP",
-            "• Resolve Duplicate Tag 101: Verify physical tag 101 in pen (Row 68 Purchased Pregnant Ewe vs Row 67 Opening Ewe) and update sheet.<br/>• Close re-tag logs for harvested stock (Old Tag # 180, 29, 30, 36) to prevent phantom active listings.",
+            "PILLAR 2: Tag #538 &amp; LostTag# Traceability",
+            "• Do NOT auto-merge LostTag# rows by category alone.<br/>• Physically inspect Tag #538 (Ewes, Active/Healthy) and tags #505 / #540 (Died with purchase_price &gt; 0) before updating herd statuses.",
         ),
         (
-            "PILLAR 3: Feed Budget Calibration (Pre-Feed Transition Rule)",
-            "• Calibrate daily feed ration formulas strictly to the 133 physically verified active animals (√).<br/>• Do NOT allocate feed rations for the 38 uncounted animals until physical presence is confirmed in pen.",
+            "PILLAR 3: Live Feed Budget Calibration (Page 5)",
+            "• Calibrate monthly ration plans and 30d + 3d buffer prototypes to the live 161 Active/Healthy ration-eligible headcount (excluding unweaned lambs aged &lt;= 61 days).<br/>• Confirm Barley remains locked at 19.00 EGP/kg and Dry Food % sums to 100.00%.",
         ),
         (
-            "PILLAR 4: Breeding Pen Allocation & Fall Lambing Preparation",
-            "• Confirm location of the 30 pregnant ewes (91.2% verified) and assign them to maternity pens for fall lambing.<br/>• Allocate permanent sires (Tags 105, 106) to active breeding groups.",
+            "PILLAR 4: Stocktake Reconciliation &amp; Audit Export (Page 6 — Tabs 3 &amp; 4)",
+            "• Reconcile warehouse physical counts against inventory.quantity_kg via Tab 3.<br/>• Export correction_audit_log CSV from Tab 4 for year-end board sign-off.",
         ),
     ]
     for title, desc in pillars:
@@ -747,36 +627,38 @@ def create_report_2_pdf(filename="Herd_Inventory_Audit_and_Strategic_Action_Plan
             Paragraph("Success Metric", tbl_hdr),
         ],
         [
-            Paragraph("Pen Sweep & Re-Tagging", tbl_cell_bold),
+            Paragraph("Livestock Cleanup Queue", tbl_cell_bold),
             Paragraph("Days 1–2", tbl_cell_ctr),
             Paragraph("Farm Supervisor", tbl_cell_ctr),
-            Paragraph("Updated Physical Tag List", tbl_cell),
-            Paragraph("100% pen tag count matched", tbl_cell),
+            Paragraph("Page 6 Tab 1 Edits", tbl_cell),
+            Paragraph("0 missing exit dates", tbl_cell),
         ],
         [
-            Paragraph("Duplicate Tag 101 Fix", tbl_cell_bold),
+            Paragraph("Tag #538 &amp; 1200 Check", tbl_cell_bold),
             Paragraph("Day 2", tbl_cell_ctr),
             Paragraph("Data Analyst", tbl_cell_ctr),
-            Paragraph("Cleaned Master Excel File", tbl_cell),
-            Paragraph("0 duplicate tag records", tbl_cell),
+            Paragraph("Reconciled Purchase Price", tbl_cell),
+            Paragraph("Verified 501–600 ledger", tbl_cell),
         ],
         [
             Paragraph("Feed Ration Calibration", tbl_cell_bold),
             Paragraph("Day 3", tbl_cell_ctr),
             Paragraph("Nutritionist / Mgr", tbl_cell_ctr),
-            Paragraph("Revised Daily Feed Formula", tbl_cell),
-            Paragraph("Rations scaled to 133 head", tbl_cell),
+            Paragraph("2026-12 / 2027-01 Plans", tbl_cell),
+            Paragraph("Scaled to 161 head", tbl_cell),
         ],
         [
-            Paragraph("Maternity Pen Setup", tbl_cell_bold),
-            Paragraph("Days 4–5", tbl_cell_ctr),
-            Paragraph("Flock Manager", tbl_cell_ctr),
-            Paragraph("30 Pregnant Ewes Grouped", tbl_cell),
-            Paragraph("Maternity pens prepped", tbl_cell),
+            Paragraph("Audit Log Sign-Off", tbl_cell_bold),
+            Paragraph("Day 4", tbl_cell_ctr),
+            Paragraph("Operations Mgr", tbl_cell_ctr),
+            Paragraph("Audit Log CSV Export", tbl_cell),
+            Paragraph("Board approval logged", tbl_cell),
         ],
     ]
     rm_table = Table(
-        rm_data, colWidths=[1.8 * inch, 1.1 * inch, 1.3 * inch, 1.7 * inch, 1.6 * inch]
+        rm_data,
+        colWidths=[1.8 * inch, 1.0 * inch, 1.3 * inch, 1.75 * inch, 1.65 * inch],
+        repeatRows=1,
     )
     rm_table.setStyle(
         TableStyle(

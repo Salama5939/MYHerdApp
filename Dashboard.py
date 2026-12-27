@@ -2,8 +2,12 @@ import os
 import sys
 import pandas as pd  # type: ignore[reportMissingModuleSource]
 import streamlit as st
+from streamlit.errors import StreamlitAPIException
 
-st.set_page_config(page_title="Dashboard", layout="wide")
+try:
+    st.set_page_config(page_title="Dashboard", layout="wide")
+except StreamlitAPIException:
+    pass
 
 # Force authentication check before loading dashboard content
 if not st.session_state.get("authenticated", False):
@@ -44,7 +48,6 @@ def _load_dashboard_kpis():
             active_df = df_herd[~df_herd["status"].isin(excluded)].copy()
             active_count = int(len(active_df))
 
-            # Flag living animals needing health/veterinary attention
             health_alerts = active_df[
                 active_df["status"].astype(str).isin(["Sick", "Vet"])
             ]
@@ -158,6 +161,9 @@ def _render_card_grid(cards, cols_per_row=3, rtl=False):
         row_cards = cards[start_idx : start_idx + cols_per_row]
         cols = st.columns(cols_per_row)
         for col_idx, card in enumerate(row_cards):
+            title = card["title_ar"] if rtl else card["title_en"]
+            desc = card["desc_ar"] if rtl else card["desc_en"]
+            cta = card["cta_ar"] if rtl else card["cta_en"]
             with cols[col_idx]:
                 st.markdown(
                     f"""
@@ -170,17 +176,189 @@ def _render_card_grid(cards, cols_per_row=3, rtl=False):
                         text-align: {align_css};
                     ">
                         <div style="font-size: 1.05rem; font-weight: 700; color: #1f3a2e; margin-bottom: 4px;">
-                            {card["icon"]} {card["title"]}
+                            {card["icon"]} {title}
                         </div>
                         <div style="font-size: 0.88rem; color: #4a5568; min-height: 42px;">
-                            {card["desc"]}
+                            {desc}
                         </div>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-                st.page_link(card["page"], label=card["cta"], icon=card["icon"])
+                st.page_link(card["page"], label=cta, icon=card["icon"])
 
+
+CORE_OPERATIONAL_CARDS = [
+    # Row 1
+    {
+        "icon": "📊",
+        "title_en": t("nav_1"),
+        "title_ar": t("nav_1"),
+        "desc_en": "Live herd overview, newborn tracking, structural breakdown, and allocation charts.",
+        "desc_ar": "نظرة مباشرة على القطيع النشط، المواليد، التوزيع الهيكلي، ونسب الفئات.",
+        "page": "pages/1_📊_Strategic_Performance_Metrics.py",
+        "cta_en": "Open Strategic Metrics",
+        "cta_ar": "فتح مؤشرات الأداء",
+    },
+    {
+        "icon": "🐏",
+        "title_en": t("nav_2"),
+        "title_ar": t("nav_2"),
+        "desc_en": "Register new animals, process off-take status changes, and browse the herd matrix.",
+        "desc_ar": "إضافة حيوانات جديدة، تنفيذ إجراءات الاستبعاد، واستعراض سجل القطيع.",
+        "page": "pages/2_🐏_Active_Herd_Registry.py",
+        "cta_en": "Open Herd Registry",
+        "cta_ar": "فتح سجل القطيع",
+    },
+    {
+        "icon": "🍼",
+        "title_en": t("nav_3"),
+        "title_ar": t("nav_3"),
+        "desc_en": "Record single or multiple lambings, update dam status, and log newborn tags.",
+        "desc_ar": "تسجيل الولادات الفردية أو المتعددة، تحديث حالة الأم، وإضافة المواليد.",
+        "page": "pages/3_🍼_Birth_Event_Records.py",
+        "cta_en": "Open Birth Records",
+        "cta_ar": "فتح سجلات الولادة",
+    },
+    # Row 2
+    {
+        "icon": "⚖️",
+        "title_en": t("nav_4"),
+        "title_ar": t("nav_4"),
+        "desc_en": "Track animal weights, feed consumed since last weighing, and feed costs.",
+        "desc_ar": "متابعة أوزان الحيوانات، كميات العلف المستهلكة، وتكلفة التغذية.",
+        "page": "pages/4_⚖️_Growth_Performance_Logs.py",
+        "cta_en": "Open Growth Logs",
+        "cta_ar": "فتح سجلات النمو",
+    },
+    {
+        "icon": "🌾",
+        "title_en": t("nav_5"),
+        "title_ar": t("nav_5"),
+        "desc_en": "Manage inbound receipts, category withdrawals, 21-day forecasts, and vouchers.",
+        "desc_ar": "إدارة الواردات والسحب اليومي، توقعات 21 يوماً، وطباعة السندات.",
+        "page": "pages/5_🌾_Feed_Inventory_Controller.py",
+        "cta_en": "Open Feed Inventory",
+        "cta_ar": "فتح مخزون العلف",
+    },
+    {
+        "icon": "🛠️",
+        "title_en": t("nav_6"),
+        "title_ar": t("nav_6"),
+        "desc_en": "Targeted administrative record corrections and database maintenance tools.",
+        "desc_ar": "أدوات التصحيح الإداري المستهدف للسجلات ومراجعة سلامة البيانات.",
+        "page": "pages/6_🛠️_Data_Entry_Corrections.py",
+        "cta_en": "Open Data Corrections",
+        "cta_ar": "فتح تصحيح البيانات",
+    },
+]
+
+REPORTS_ANALYTICS_CARDS = [
+    # Row 1: Performance & Lifecycle Modules (7, 8a, 8b)
+    {
+        "icon": "📈",
+        "title_en": t("nav_7"),
+        "title_ar": t("nav_7"),
+        "desc_en": "Detailed herd and growth performance analytics across recorded cohorts.",
+        "desc_ar": "تقارير تفصيلية لأداء القطيع ومعدلات النمو عبر الفئات.",
+        "page": "pages/7_📈_Performance_Report.py",
+        "cta_en": "Open Performance Report",
+        "cta_ar": "فتح تقرير الأداء",
+    },
+    {
+        "icon": "🐑",
+        "title_en": t("nav_8a"),
+        "title_ar": t("nav_8a"),
+        "desc_en": "Track female lifecycle stages, breeding readiness, and reproductive milestones.",
+        "desc_ar": "متابعة مراحل حياة الإناث، جاهزية التلقيح، والمؤشرات التناسلية.",
+        "page": "pages/8a_Female_Lifecycle.py",
+        "cta_en": "Open Female Lifecycle",
+        "cta_ar": "فتح دورة حياة الإناث",
+    },
+    {
+        "icon": "🐏",
+        "title_en": t("nav_8b"),
+        "title_ar": t("nav_8b"),
+        "desc_en": "Track ram and male lifecycle stages, breeding readiness, and sire performance.",
+        "desc_ar": "متابعة مراحل حياة الذكور والكباش، جاهزية التلقيح، وأداء الفحول.",
+        "page": "pages/8b_Male_Lifecycle.py",
+        "cta_en": "Open Male Lifecycle",
+        "cta_ar": "فتح دورة حياة الذكور",
+    },
+    # Row 2: Executive Hub, Feed Audit & Cutting Management
+    {
+        "icon": "📑",
+        "title_en": "Executive Reports Hub",
+        "title_ar": "مركز التقارير التنفيذية",
+        "desc_en": "6-report strategic suite covering valuation, unit economics, FCR, breeding, and off-take.",
+        "desc_ar": "حزمة التقارير الاستراتيجية الستة للتقييم، اقتصاديات الوحدة، التحويل الغذائي، والاستبعاد.",
+        "page": "pages/14_Executive_Reports.py",
+        "cta_en": "Open Executive Hub",
+        "cta_ar": "فتح مركز التقارير",
+    },
+    {
+        "icon": "📊",
+        "title_en": "Feed Audit Report",
+        "title_ar": "تقرير مراجعة الأعلاف",
+        "desc_en": "Cross-check nutritional mix recipes and intake rates against ledger feed expenses.",
+        "desc_ar": "مطابقة نسب الخلطات الغذائية ومعدلات الاستهلاك مع مصروفات دفتر الأستاذ.",
+        "page": "pages/13_📊_Feed_Audit_Report.py",
+        "cta_en": "Open Feed Audit",
+        "cta_ar": "فتح تقرير الأعلاف",
+    },
+    {
+        "icon": "🥩",
+        "title_en": "Cutting & Butcher Management",
+        "title_ar": "إدارة التقطيع والجزارين",
+        "desc_en": "Manage customer cutting orders, 12-part checklists, and butcher shift logs.",
+        "desc_ar": "إدارة طلبات العملاء، قائمة الأجزاء الـ 12، وسجلات أداء الجزارين.",
+        "page": "pages/15_cutting_management.py",
+        "cta_en": "Open Cutting Desk",
+        "cta_ar": "فتح إدارة التقطيع",
+    },
+    # Row 3: Audit & Breeding Reports (9, 10, 11)
+    {
+        "icon": "🔍",
+        "title_en": t("nav_9"),
+        "title_ar": t("nav_9"),
+        "desc_en": "Audit data completeness, consistency, and record hygiene across tables.",
+        "desc_ar": "فحص اكتمال البيانات وتدقيق السجلات عبر جداول النظام.",
+        "page": "pages/9_🔍_Data_Audit_Report.py",
+        "cta_en": "Open Data Audit",
+        "cta_ar": "فتح تدقيق البيانات",
+    },
+    {
+        "icon": "🍼",
+        "title_en": t("nav_10"),
+        "title_ar": t("nav_10"),
+        "desc_en": "Projected lambing and reproductive schedule forecasts.",
+        "desc_ar": "تقديرات مواسم الولادة والتوقعات التناسلية للقطيع.",
+        "page": "pages/10_🍼_Breeding_Prediction_Report.py",
+        "cta_en": "Open Breeding Prediction",
+        "cta_ar": "فتح تنبؤ التكاثر",
+    },
+    {
+        "icon": "📅",
+        "title_en": t("nav_11"),
+        "title_ar": t("nav_11"),
+        "desc_en": "Identify ewes and sires ready for upcoming breeding cycles.",
+        "desc_ar": "متابعة جاهزية الإناث والذكور لدورات التكاثر القادمة.",
+        "page": "pages/11_📅_Breeding_Readiness_Report.py",
+        "cta_en": "Open Breeding Readiness",
+        "cta_ar": "فتح جاهزية التكاثر",
+    },
+    # Row 4: Off-Take History (12)
+    {
+        "icon": "📉",
+        "title_en": t("nav_12"),
+        "title_ar": t("nav_12"),
+        "desc_en": "Historical review of sales, slaughter, mortality, and off-take movements.",
+        "desc_ar": "سجل تاريخي لحالات البيع والذبح والنافق والاستبعاد.",
+        "page": "pages/12_📉_Off_Take_History_Report.py",
+        "cta_en": "Open Off-Take History",
+        "cta_ar": "فتح تاريخ الاستبعاد",
+    },
+]
 
 active_headcount, total_feed_kg, pending_cutting_orders, alerts_df = (
     _load_dashboard_kpis()
@@ -188,11 +366,21 @@ active_headcount, total_feed_kg, pending_cutting_orders, alerts_df = (
 active_alerts_count = len(alerts_df)
 
 
-def render_english_view():
-    """Dedicated English Control Room View (LTR)."""
+def render_dashboard(rtl=False):
+    """Unified Control Room View for English (LTR) and Arabic (RTL)."""
+    dir_attr = "rtl" if rtl else "ltr"
+    hero_title = (
+        "نظام الإدارة الشامل لمزرعة جليلة" if rtl else "Jalila's Farm Control Center"
+    )
+    hero_subtitle = (
+        "غرفة التحكم التنفيذية — أهلاً وسهلاً بك!"
+        if rtl
+        else "Executive Control Room — Welcome!"
+    )
+
     st.markdown(
-        """
-        <div dir="ltr" style="
+        f"""
+        <div dir="{dir_attr}" style="
             background-color: #eef3ee;
             border: 1px solid #c7d6c7;
             border-radius: 10px;
@@ -200,9 +388,9 @@ def render_english_view():
             text-align: center;
             margin-bottom: 14px;
         ">
-            <h1 style="margin: 0; color: #1b4332;">Jalila's Farm Control Center</h1>
-            <p style="margin: 4px 0 0 0; color: #2d6a4f; font-weight: 600;">
-                Executive Control Room — Welcome!
+            <h1 style="margin: 0; color: #1b4332; text-align: center !important;">{hero_title}</h1>
+            <p style="margin: 4px 0 0 0; color: #2d6a4f; font-weight: 600; text-align: center !important;">
+                {hero_subtitle}
             </p>
         </div>
         """,
@@ -210,301 +398,52 @@ def render_english_view():
     )
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Total Active Headcount", f"{active_headcount} head")
-    k2.metric("Feed Inventory Stock", f"{total_feed_kg:,.0f} kg")
-    k3.metric("Pending Cutting Orders", f"{pending_cutting_orders} orders")
-    with k4:
-        st.metric("Active Operational Alerts", f"{active_alerts_count} alerts")
-        btn_label = (
-            "Hide Alerts Table"
-            if st.session_state["show_alerts_table"]
-            else f"View Alerts ({active_alerts_count})"
-        )
-        if st.button(btn_label, key="toggle_alerts_en", width="stretch"):
-            st.session_state["show_alerts_table"] = not st.session_state[
-                "show_alerts_table"
-            ]
-            st.rerun()
+    if rtl:
+        k1.metric("إجمالي القطيع النشط", f"{active_headcount} رأس")
+        k2.metric("مخزون العلف", f"{total_feed_kg:,.0f} كجم")
+        k3.metric("طلبات التقطيع المعلقة", f"{pending_cutting_orders} طلبات")
+        with k4:
+            st.metric("تنبيهات تشغيلية نشطة", f"{active_alerts_count} تنبيهات")
+            btn_label = (
+                "إخفاء جدول التنبيهات"
+                if st.session_state["show_alerts_table"]
+                else f"عرض التنبيهات ({active_alerts_count})"
+            )
+            if st.button(btn_label, key="toggle_alerts_ar", width="stretch"):
+                st.session_state["show_alerts_table"] = not st.session_state[
+                    "show_alerts_table"
+                ]
+                st.rerun()
+    else:
+        k1.metric("Total Active Headcount", f"{active_headcount} head")
+        k2.metric("Feed Inventory Stock", f"{total_feed_kg:,.0f} kg")
+        k3.metric("Pending Cutting Orders", f"{pending_cutting_orders} orders")
+        with k4:
+            st.metric("Active Operational Alerts", f"{active_alerts_count} alerts")
+            btn_label = (
+                "Hide Alerts Table"
+                if st.session_state["show_alerts_table"]
+                else f"View Alerts ({active_alerts_count})"
+            )
+            if st.button(btn_label, key="toggle_alerts_en", width="stretch"):
+                st.session_state["show_alerts_table"] = not st.session_state[
+                    "show_alerts_table"
+                ]
+                st.rerun()
 
-    _render_alerts_drawer(alerts_df, rtl=False)
-
-    st.markdown("---")
-    st.subheader("Core Operational Modules")
-    operational_cards = [
-        {
-            "icon": "📊",
-            "title": t("nav_1"),
-            "desc": "Live herd overview, newborn tracking, structural breakdown, and allocation charts.",
-            "page": "pages/1_📊_Strategic_Performance_Metrics.py",
-            "cta": "Open Strategic Metrics",
-        },
-        {
-            "icon": "🐏",
-            "title": t("nav_2"),
-            "desc": "Register new animals, process off-take status changes, and browse the herd matrix.",
-            "page": "pages/2_🐏_Active_Herd_Registry.py",
-            "cta": "Open Herd Registry",
-        },
-        {
-            "icon": "🍼",
-            "title": t("nav_3"),
-            "desc": "Record single or multiple lambings, update dam status, and log newborn tags.",
-            "page": "pages/3_🍼_Birth_Event_Records.py",
-            "cta": "Open Birth Records",
-        },
-        {
-            "icon": "⚖️",
-            "title": t("nav_4"),
-            "desc": "Track animal weights, feed consumed since last weighing, and feed costs.",
-            "page": "pages/4_⚖️_Growth_Performance_Logs.py",
-            "cta": "Open Growth Logs",
-        },
-        {
-            "icon": "🌾",
-            "title": t("nav_5"),
-            "desc": "Manage inbound receipts, category withdrawals, 21-day forecasts, and vouchers.",
-            "page": "pages/5_🌾_Feed_Inventory_Controller.py",
-            "cta": "Open Feed Inventory",
-        },
-        {
-            "icon": "🛠️",
-            "title": t("nav_6"),
-            "desc": "Targeted administrative record corrections and database maintenance tools.",
-            "page": "pages/6_🛠️_Data_Entry_Corrections.py",
-            "cta": "Open Data Corrections",
-        },
-    ]
-    _render_card_grid(operational_cards, cols_per_row=3, rtl=False)
+    _render_alerts_drawer(alerts_df, rtl=rtl)
 
     st.markdown("---")
-    st.subheader("Reports, Analytics & Commercial Processing")
-    report_cards = [
-        {
-            "icon": "📑",
-            "title": "Executive Reports Hub",
-            "desc": "6-report strategic suite covering valuation, unit economics, FCR, breeding, and off-take.",
-            "page": "pages/14_Executive_Reports.py",
-            "cta": "Open Executive Hub",
-        },
-        {
-            "icon": "📊",
-            "title": "Feed Audit Report",
-            "desc": "Cross-check nutritional mix recipes and intake rates against ledger feed expenses.",
-            "page": "pages/13_📊_Feed_Audit_Report.py",
-            "cta": "Open Feed Audit",
-        },
-        {
-            "icon": "🥩",
-            "title": "Cutting & Butcher Management",
-            "desc": "Manage customer cutting orders, 12-part checklists, and butcher shift logs.",
-            "page": "pages/15_cutting_management.py",
-            "cta": "Open Cutting Desk",
-        },
-        {
-            "icon": "📈",
-            "title": t("nav_7"),
-            "desc": "Detailed herd and growth performance analytics across recorded cohorts.",
-            "page": "pages/7_📈_Performance_Report.py",
-            "cta": "Open Performance Report",
-        },
-        {
-            "icon": "🏆",
-            "title": t("nav_8"),
-            "desc": "Summarized achievement benchmarks and key herd milestones.",
-            "page": "pages/8_🏆_Summarized_Achievement_Performance_Report.py",
-            "cta": "Open Achievements",
-        },
-        {
-            "icon": "🔍",
-            "title": t("nav_9"),
-            "desc": "Audit data completeness, consistency, and record hygiene across tables.",
-            "page": "pages/9_🔍_Data_Audit_Report.py",
-            "cta": "Open Data Audit",
-        },
-        {
-            "icon": "🍼",
-            "title": t("nav_10"),
-            "desc": "Projected lambing and reproductive schedule forecasts.",
-            "page": "pages/10_🍼_Breeding_Prediction_Report.py",
-            "cta": "Open Breeding Prediction",
-        },
-        {
-            "icon": "📅",
-            "title": t("nav_11"),
-            "desc": "Identify ewes and sires ready for upcoming breeding cycles.",
-            "page": "pages/11_📅_Breeding_Readiness_Report.py",
-            "cta": "Open Breeding Readiness",
-        },
-        {
-            "icon": "📉",
-            "title": t("nav_12"),
-            "desc": "Historical review of sales, slaughter, mortality, and off-take movements.",
-            "page": "pages/12_📉_Off_Take_History_Report.py",
-            "cta": "Open Off-Take History",
-        },
-    ]
-    _render_card_grid(report_cards, cols_per_row=3, rtl=False)
+    st.subheader("التطبيقات التشغيلية الأساسية" if rtl else "Core Operational Modules")
+    _render_card_grid(CORE_OPERATIONAL_CARDS, cols_per_row=3, rtl=rtl)
 
-
-def render_arabic_view():
-    """Dedicated Arabic Control Room View (RTL)."""
-    st.markdown(
-        """
-        <div dir="rtl" style="
-            background-color: #eef3ee;
-            border: 1px solid #c7d6c7;
-            border-radius: 10px;
-            padding: 16px 20px;
-            text-align: center;
-            margin-bottom: 14px;
-        ">
-            <h1 style="margin: 0; color: #1b4332;">نظام الإدارة الشامل لمزرعة جليلة</h1>
-            <p style="margin: 4px 0 0 0; color: #2d6a4f; font-weight: 600;">
-                غرفة التحكم التنفيذية — أهلاً وسهلاً بك!
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    st.markdown("---")
+    st.subheader(
+        "التقارير والتحليلات وإدارة التقطيع"
+        if rtl
+        else "Reports, Analytics & Commercial Processing"
     )
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("إجمالي القطيع النشط", f"{active_headcount} رأس")
-    k2.metric("مخزون العلف", f"{total_feed_kg:,.0f} كجم")
-    k3.metric("طلبات التقطيع المعلقة", f"{pending_cutting_orders} طلبات")
-    with k4:
-        st.metric("تنبيهات تشغيلية نشطة", f"{active_alerts_count} تنبيهات")
-        btn_label_ar = (
-            "إخفاء جدول التنبيهات"
-            if st.session_state["show_alerts_table"]
-            else f"عرض التنبيهات ({active_alerts_count})"
-        )
-        if st.button(btn_label_ar, key="toggle_alerts_ar", width="stretch"):
-            st.session_state["show_alerts_table"] = not st.session_state[
-                "show_alerts_table"
-            ]
-            st.rerun()
-
-    _render_alerts_drawer(alerts_df, rtl=True)
-
-    st.markdown("---")
-    st.subheader("التطبيقات التشغيلية الأساسية")
-    operational_cards_ar = [
-        {
-            "icon": "📊",
-            "title": t("nav_1"),
-            "desc": "نظرة مباشرة على القطيع النشط، المواليد، التوزيع الهيكلي، ونسب الفئات.",
-            "page": "pages/1_📊_Strategic_Performance_Metrics.py",
-            "cta": "فتح مؤشرات الأداء",
-        },
-        {
-            "icon": "🐏",
-            "title": t("nav_2"),
-            "desc": "إضافة حيوانات جديدة، تنفيذ إجراءات الاستبعاد، واستعراض سجل القطيع.",
-            "page": "pages/2_🐏_Active_Herd_Registry.py",
-            "cta": "فتح سجل القطيع",
-        },
-        {
-            "icon": "🍼",
-            "title": t("nav_3"),
-            "desc": "تسجيل الولادات الفردية أو المتعددة، تحديث حالة الأم، وإضافة المواليد.",
-            "page": "pages/3_🍼_Birth_Event_Records.py",
-            "cta": "فتح سجلات الولادة",
-        },
-        {
-            "icon": "⚖️",
-            "title": t("nav_4"),
-            "desc": "متابعة أوزان الحيوانات، كميات العلف المستهلكة، وتكلفة التغذية.",
-            "page": "pages/4_⚖️_Growth_Performance_Logs.py",
-            "cta": "فتح سجلات النمو",
-        },
-        {
-            "icon": "🌾",
-            "title": t("nav_5"),
-            "desc": "إدارة الواردات والسحب اليومي، توقعات 21 يوماً، وطباعة السندات.",
-            "page": "pages/5_🌾_Feed_Inventory_Controller.py",
-            "cta": "فتح مخزون العلف",
-        },
-        {
-            "icon": "🛠️",
-            "title": t("nav_6"),
-            "desc": "أدوات التصحيح الإداري المستهدف للسجلات ومراجعة سلامة البيانات.",
-            "page": "pages/6_🛠️_Data_Entry_Corrections.py",
-            "cta": "فتح تصحيح البيانات",
-        },
-    ]
-    _render_card_grid(operational_cards_ar, cols_per_row=3, rtl=True)
-
-    st.markdown("---")
-    st.subheader("التقارير والتحليلات وإدارة التقطيع")
-    report_cards_ar = [
-        {
-            "icon": "📑",
-            "title": "مركز التقارير التنفيذية",
-            "desc": "حزمة التقارير الاستراتيجية الستة للتقييم، اقتصاديات الوحدة، التحويل الغذائي، والاستبعاد.",
-            "page": "pages/14_Executive_Reports.py",
-            "cta": "فتح مركز التقارير",
-        },
-        {
-            "icon": "📊",
-            "title": "تقرير مراجعة الأعلاف",
-            "desc": "مطابقة نسب الخلطات الغذائية ومعدلات الاستهلاك مع مصروفات دفتر الأستاذ.",
-            "page": "pages/13_📊_Feed_Audit_Report.py",
-            "cta": "فتح تقرير الأعلاف",
-        },
-        {
-            "icon": "🥩",
-            "title": "إدارة التقطيع والجزارين",
-            "desc": "إدارة طلبات العملاء، قائمة الأجزاء الـ 12، وسجلات أداء الجزارين.",
-            "page": "pages/15_cutting_management.py",
-            "cta": "فتح إدارة التقطيع",
-        },
-        {
-            "icon": "📈",
-            "title": t("nav_7"),
-            "desc": "تقارير تفصيلية لأداء القطيع ومعدلات النمو عبر الفئات.",
-            "page": "pages/7_📈_Performance_Report.py.py",
-            "cta": "فتح تقرير الأداء",
-        },
-        {
-            "icon": "🏆",
-            "title": t("nav_8"),
-            "desc": "ملخص الإنجازات والمؤشرات التشغيلية الرئيسية للقطيع.",
-            "page": "pages/8_🏆_Summarized_Achievement_Performance_Report.py",
-            "cta": "فتح الإنجازات",
-        },
-        {
-            "icon": "🔍",
-            "title": t("nav_9"),
-            "desc": "فحص اكتمال البيانات وتدقيق السجلات عبر جداول النظام.",
-            "page": "pages/9_🔍_Data_Audit_Report.py",
-            "cta": "فتح تدقيق البيانات",
-        },
-        {
-            "icon": "🍼",
-            "title": t("nav_10"),
-            "desc": "تقديرات مواسم الولادة والتوقعات التناسلية للقطيع.",
-            "page": "pages/10_🍼_Breeding_Prediction_Report.py",
-            "cta": "فتح تنبؤ التكاثر",
-        },
-        {
-            "icon": "📅",
-            "title": t("nav_11"),
-            "desc": "متابعة جاهزية الإناث والذكور لدورات التكاثر القادمة.",
-            "page": "pages/11_📅_Breeding_Readiness_Report.py",
-            "cta": "فتح جاهزية التكاثر",
-        },
-        {
-            "icon": "📉",
-            "title": t("nav_12"),
-            "desc": "سجل تاريخي لحالات البيع والذبح والنافق والاستبعاد.",
-            "page": "pages/12_📉_Off_Take_History_Report.py",
-            "cta": "فتح تاريخ الاستبعاد",
-        },
-    ]
-    _render_card_grid(report_cards_ar, cols_per_row=3, rtl=True)
+    _render_card_grid(REPORTS_ANALYTICS_CARDS, cols_per_row=3, rtl=rtl)
 
 
-if is_arabic:
-    render_arabic_view()
-else:
-    render_english_view()
+render_dashboard(rtl=is_arabic)
